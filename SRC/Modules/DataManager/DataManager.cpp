@@ -15,6 +15,10 @@
 #include <QStandardPaths>
 #include <QColorDialog>
 #include <QListView>
+#include <QSignalBlocker>
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <vtkNIFTIImageWriter.h>
 #include <vtkMetaImageWriter.h>
 #include <vtkSphereSource.h>
@@ -23,9 +27,9 @@
 #include <vtkProperty.h>
 #include <vtkActor.h>
 #include <vtkMassProperties.h>
-#include <vtkExtractVOI.h>
 #include <vtkAlgorithmOutput.h>
 #include <vtkImageMapper3D.h>
+#include <vtkImageStencil.h>
 #include <vtkPlane.h>
 #include <vtkPlaneCutter.h>
 #include <vtkTransformPolyDataFilter.h>
@@ -55,6 +59,7 @@ DataManager::~DataManager()
     for (auto mesh : m_meshes) delete mesh;
     for (auto lm : m_landmarks) delete lm;
     for (auto tool : m_tools) delete tool;
+    for (auto transform : m_transforms) delete transform;
 }
 
 void DataManager::init() {
@@ -223,6 +228,8 @@ void DataManager::initDataWidget()
     ui.image_tw->setEditTriggers(QAbstractItemView::NoEditTriggers);
     ui.mesh_tw->setEditTriggers(QAbstractItemView::NoEditTriggers);
     ui.landmark_tw->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+    // Rows are indexed by capture order and are also used for point pairing.
+    ui.landmark_tw->setSortingEnabled(false);
     ui.tool_tw->setEditTriggers(QAbstractItemView::NoEditTriggers);
     ui.transform_tw->setEditTriggers(QAbstractItemView::NoEditTriggers);   
 }
@@ -239,16 +246,17 @@ void DataManager::initProperty()
 
     m_ctf3d = vtkSmartPointer<vtkColorTransferFunction>::New();
     m_ctf3d->AddRGBPoint(m_lower3Dvalue, m_volColors[0][0], m_volColors[0][1], m_volColors[0][2]);
-    m_ctf3d->AddRGBPoint((m_lower3Dvalue + m_upper3Dvalue) / 2.0, m_volColors[1][0], m_volColors[1][1], m_volColors[1][2]);
+    m_ctf3d->AddRGBPoint((m_lower3Dvalue + static_cast<double>(m_upper3Dvalue)) / 2.0, m_volColors[1][0], m_volColors[1][1], m_volColors[1][2]);
     m_ctf3d->AddRGBPoint(m_upper3Dvalue, m_volColors[2][0], m_volColors[2][1], m_volColors[2][2]);
 
     m_pwf3d = vtkSmartPointer<vtkPiecewiseFunction>::New();
     m_pwf3d->AddPoint(m_lower3Dvalue, 1.0);
     m_pwf3d->AddPoint(m_lower3Dvalue + 1.0, 0.5 * m_volOpacity);
-    m_pwf3d->AddPoint((m_lower3Dvalue + m_upper3Dvalue) / 2.0, 0.7 * m_volOpacity);
+    m_pwf3d->AddPoint((m_lower3Dvalue + static_cast<double>(m_upper3Dvalue)) / 2.0, 0.7 * m_volOpacity);
     m_pwf3d->AddPoint(m_upper3Dvalue - 1.0, 0.8 * m_volOpacity);
     m_pwf3d->AddPoint(m_upper3Dvalue, m_volOpacity);
     m_pwf3d->ClampingOff();
+    m_appliedVolumeRange = {m_lower3Dvalue, m_upper3Dvalue};
 
     // Threshold segmentation pipeline (initially inactive)
     m_thresholdLut = vtkSmartPointer<vtkLookupTable>::New();
@@ -455,20 +463,8 @@ void DataManager::initProperty()
     ui.color3D_btn_top->setStyleSheet(colorBtnStyle);
     ui.color3D_btn_bot->setStyleSheet(colorBtnStyle);
 
-    if (m_config.isEmpty() || !m_config.contains("DataManager")) {
-        return;
-    }
-
-    QJsonObject dmObj = m_config["DataManager"].toObject();
-
-    int minRange = -2048; 
-    int maxRange = 3071;
-
-    if (dmObj.contains("range") && dmObj["range"].isObject()) {
-        QJsonObject rangeObj = dmObj["range"].toObject();
-        minRange = rangeObj["minimum"].toInt(minRange);
-        maxRange = rangeObj["maximum"].toInt(maxRange);
-    }
+    const int minRange = m_displayMinimum;
+    const int maxRange = m_displayMaximum;
 
     ui.lower2Dbox->setRange(minRange, maxRange);
     ui.lower2Dbar->setRange(minRange, maxRange);
@@ -479,15 +475,6 @@ void DataManager::initProperty()
     ui.lower3Dbar->setRange(minRange, maxRange);
     ui.upper3Dbox->setRange(minRange, maxRange);
     ui.upper3Dbar->setRange(minRange, maxRange);
-
-    if (dmObj.contains("thresholds") && dmObj["thresholds"].isObject()) {
-        QJsonObject thObj = dmObj["thresholds"].toObject();
-
-        m_lower2Dvalue = thObj["lower_2d_value"].toInt(m_lower2Dvalue);
-        m_upper2Dvalue = thObj["upper_2d_value"].toInt(m_upper2Dvalue);
-        m_lower3Dvalue = thObj["lower_3d_value"].toInt(m_lower3Dvalue);
-        m_upper3Dvalue = thObj["upper_3d_value"].toInt(m_upper3Dvalue);
-    }
 
     ui.lower2Dbox->setValue(m_lower2Dvalue);
     ui.lower2Dbar->setValue(m_lower2Dvalue);
@@ -564,26 +551,41 @@ void DataManager::loadConfig()
             QJsonObject thresholds = dmConfig["thresholds"].toObject();
             QJsonObject volProp = dmConfig["volume_property"].toObject();
             
-            m_volOpacity = volProp["opacity"].toDouble(1.0);
+            m_volOpacity = std::clamp(volProp["opacity"].toDouble(1.0), 0.0, 1.0);
 
-            m_lower2Dvalue = thresholds["lower_2d_value"].toDouble(-800);
-            m_upper2Dvalue = thresholds["upper_2d_value"].toDouble(500);
-            m_lower3Dvalue = thresholds["lower_3d_value"].toDouble(-600);
-            m_upper3Dvalue = thresholds["upper_3d_value"].toDouble(2000);
+            const auto range = dmConfig["range"].toObject();
+            const int minValue = range["minimum"].toInt(m_displayMinimum);
+            const int maxValue = range["maximum"].toInt(m_displayMaximum);
+            if (minValue < maxValue &&
+                static_cast<qint64>(maxValue) - minValue <= std::numeric_limits<int>::max()) {
+                m_displayMinimum = minValue;
+                m_displayMaximum = maxValue;
+            }
+            const auto threshold = [&](const char* name, int fallback) {
+                return std::clamp(thresholds[name].toInt(fallback), m_displayMinimum, m_displayMaximum);
+            };
+            m_lower2Dvalue = threshold("lower_2d_value", m_lower2Dvalue);
+            m_upper2Dvalue = threshold("upper_2d_value", m_upper2Dvalue);
+            m_lower3Dvalue = threshold("lower_3d_value", m_lower3Dvalue);
+            m_upper3Dvalue = threshold("upper_3d_value", m_upper3Dvalue);
+            if (m_lower2Dvalue > m_upper2Dvalue) std::swap(m_lower2Dvalue, m_upper2Dvalue);
+            if (m_lower3Dvalue > m_upper3Dvalue) std::swap(m_lower3Dvalue, m_upper3Dvalue);
 
             QJsonArray colorsArr = volProp["colors"].toArray();
             if (colorsArr.size() >= 3) {
                 auto parseColor = [&](const QJsonArray& arr, int idx) {
                     if (arr.size() >= 3) {
-                        m_volColors[idx][0] = arr[0].toDouble(1.0);
-                        m_volColors[idx][1] = arr[1].toDouble(1.0);
-                        m_volColors[idx][2] = arr[2].toDouble(1.0);
+                        for (int i = 0; i < 3; ++i) {
+                            m_volColors[idx][i] = std::clamp(arr[i].toDouble(1.0), 0.0, 1.0);
+                        }
                     }
                 };
                 parseColor(colorsArr[0].toArray(), 0);
                 parseColor(colorsArr[1].toArray(), 1);
                 parseColor(colorsArr[2].toArray(), 2);
             }
+        } else {
+            qWarning() << "Invalid Data Manager config; using defaults:" << path;
         }
         file.close();
     } else {
@@ -726,7 +728,7 @@ bool DataManager::addImage(std::string filePath)
     Image* newImage = new Image(filePath, ui.orientation_cbb->currentText().toStdString());
     
     if (!newImage->getImageData()) {
-        QMessageBox::warning(this, "Error", "Failed to load image data.");
+        QMessageBox::warning(this, "Image not loaded", QString::fromStdString(newImage->getLoadError()));
         delete newImage;
         return false;
     }
@@ -798,28 +800,50 @@ bool DataManager::deleteImage(int index)
 
     Image* img = m_images[index];
 
-    emit signalDeleteImage(img);
-
-    delete img;
-    m_images.erase(m_images.begin() + index);
-
-    ui.image_tw->removeRow(index);
-
-    if (m_images.empty()) {
-        m_currentImageIndex = -1;
-    } else {
-        if (m_currentImageIndex > index) {
-            m_currentImageIndex--;
-        }
-        if (m_currentImageIndex >= m_images.size()) {
-            m_currentImageIndex = m_images.size() - 1;
-        }
-        ui.image_tw->selectRow(m_currentImageIndex);
+    if (m_currentVisualImageIndex == index) {
+        m_currentVisualImageIndex = -1;
+        clearImageOverlays();
+        emit signalDeleteImage(img);
+    } else if (m_currentVisualImageIndex > index) {
+        --m_currentVisualImageIndex;
     }
+    m_images.erase(m_images.begin() + index);
+    delete img;
+
+    if (m_currentImageIndex > index) --m_currentImageIndex;
+    m_currentImageIndex = std::min(m_currentImageIndex, static_cast<int>(m_images.size()) - 1);
+    const QSignalBlocker block(ui.image_tw);
+    ui.image_tw->removeRow(index);
+    if (m_currentImageIndex >= 0) ui.image_tw->selectRow(m_currentImageIndex);
 
     return true;
 }
 
+void DataManager::clearImageOverlays()
+{
+    m_thresholdActive = false;
+    m_paintActive = false;
+    m_slicePlanesActive = false;
+    const QSignalBlocker blockThreshold(ui.threshold_btn);
+    const QSignalBlocker blockPaint(ui.paint_btn);
+    const QSignalBlocker blockPlanes(ui.sliceplanes_btn);
+    ui.threshold_btn->setChecked(false);
+    ui.paint_btn->setChecked(false);
+    ui.sliceplanes_btn->setChecked(false);
+    // Detach actors before dropping the pipeline references.
+    emit signalThresholdToggled(false);
+    emit signalPaintToggled(false);
+    emit signalSlicePlanesToggled(false);
+    m_paintLabelmap = nullptr;
+    m_imageThreshold->SetInputData(nullptr);
+    for (int i = 0; i < 3; ++i) {
+        m_thresholdOverlayActors[i] = nullptr;
+        m_thresholdSliceMasks[i] = nullptr;
+        m_thresholdReslices[i] = nullptr;
+        m_paintOverlayActors[i] = nullptr;
+        m_paintColorMap[i] = nullptr;
+    }
+}
 
 bool DataManager::exportImage(int index, std::string savePath)
 {
@@ -919,8 +943,11 @@ void DataManager::onDeleteImage()
 {
     int currentRow = ui.image_tw->currentRow();
     if (currentRow >= 0) {
+        const QString prompt = m_paintActive && currentRow == m_currentVisualImageIndex
+            ? "Delete this image and discard its unfinished paint mask?"
+            : "Are you sure you want to delete this image?";
         QMessageBox::StandardButton reply;
-        reply = QMessageBox::question(this, "Delete Image", "Are you sure you want to delete this image?",
+        reply = QMessageBox::question(this, "Delete Image", prompt,
                                       QMessageBox::Yes|QMessageBox::No);
         if (reply == QMessageBox::Yes) {
             deleteImage(currentRow);
@@ -1549,11 +1576,10 @@ bool DataManager::deleteLandmark(int index)
     if (index < 0 || index >= m_landmarks.size()) return false;
 
     Landmark* lm = m_landmarks[index];
-    emit signalDeleteLandmark(lm);
-    ui.landmark_tw->removeRow(index);
-
-    delete lm;
     m_landmarks.erase(m_landmarks.begin() + index);
+    ui.landmark_tw->removeRow(index);
+    emit signalDeleteLandmark(lm);
+    delete lm;
 
     emit signalUpdateViews();
     return true;
@@ -1684,7 +1710,7 @@ void DataManager::onEditLandmark(QTableWidgetItem* item)
             double y = parts[1].toDouble(&ok2);
             double z = parts[2].toDouble(&ok3);
 
-            if (ok1 && ok2 && ok3) {
+            if (ok1 && ok2 && ok3 && std::isfinite(x) && std::isfinite(y) && std::isfinite(z)) {
                 double coords[3] = {x, y, z};
                 lm->setCoordinates(coords);
                 emit signalUpdateViews();
@@ -1722,36 +1748,33 @@ bool DataManager::loadLandmark(std::string filePath)
     QJsonObject rootObj = doc.object();
 
     // Key: proceed only when the "Landmark" keyword is found.
-    if (!rootObj.contains("Landmark")) {
+    if (!rootObj["Landmark"].isObject()) {
         return false;
     }
 
-    ui.landmark_tw->setSortingEnabled(false);
-
     QJsonObject lmData = rootObj["Landmark"].toObject();
+    std::vector<std::pair<std::string, std::array<double, 3>>> pending;
 
     // Iterate over group names.
     for (auto it = lmData.begin(); it != lmData.end(); ++it) {
+        if (!it.value().isArray()) return false;
         std::string groupName = it.key().toStdString();
         QJsonArray pointsArr = it.value().toArray();
 
         // Iterate all points under this group.
         for (const QJsonValue& pv : pointsArr) {
-            if (pv.isArray()) {
-                QJsonArray cArr = pv.toArray();
-                if (cArr.size() >= 3) {
-                    double coords[3];
-                    coords[0] = cArr[0].toDouble();
-                    coords[1] = cArr[1].toDouble();
-                    coords[2] = cArr[2].toDouble();
-                    
-                    addLandmark(coords, groupName);
-                }
+            QJsonArray cArr = pv.toArray();
+            if (cArr.size() < 3) return false;
+            std::array<double, 3> coords{};
+            for (int i = 0; i < 3; ++i) {
+                if (!cArr[i].isDouble() || !std::isfinite(cArr[i].toDouble())) return false;
+                coords[i] = cArr[i].toDouble();
             }
+            pending.emplace_back(groupName, coords);
         }
     }
 
-    ui.landmark_tw->setSortingEnabled(true);
+    for (auto& [group, coords] : pending) addLandmark(coords.data(), group);
     ui.landmark_tw->resizeColumnsToContents();
     
     emit signalUpdateViews(); 
@@ -2032,13 +2055,12 @@ bool DataManager::deleteTool(int index)
     if (index < 0 || index >= m_tools.size()) return false;
 
     Tool* tool = m_tools[index];
-    emit signalDeleteTool(tool);
-    ui.tool_tw->removeRow(index);
-
-    buildCache();
-
-    delete tool;
     m_tools.erase(m_tools.begin() + index);
+    ui.tool_tw->removeRow(index);
+    // Rebuild caches after erasing the owner list so cached pointers cannot reference deleted tools.
+    buildCache();
+    emit signalDeleteTool(tool);
+    delete tool;
 
     emit signalUpdateViews();
     return true;
@@ -2076,6 +2098,8 @@ void DataManager::onEditTool(QTableWidgetItem* item)
         std::string newName = item->text().toStdString();
         if (tool->getName() != newName) {
             tool->setName(newName);
+            // Tool caches are keyed by name, so user edits must immediately refresh dependent lookups.
+            buildCache();
         }
     }
 }
@@ -2435,37 +2459,32 @@ bool DataManager::loadOmniTransform(std::string filePath)
     QJsonObject rootObj = doc.object();
 
     // Key: proceed only when the "Transform" keyword is found.
-    if (!rootObj.contains("Transform")) {
+    if (!rootObj["Transform"].isObject()) {
         return false;
     }
 
     QJsonObject transformData = rootObj["Transform"].toObject();
+    std::vector<std::pair<QString, Eigen::Matrix4d>> pending;
 
     // Iterate OmniTransform (key: name, value: 4x4 array).
     for (auto it = transformData.begin(); it != transformData.end(); ++it) {
         QString name = it.key();
         QJsonArray matrixRows = it.value().toArray();
 
-        if (matrixRows.size() == 4) {
-            Eigen::Matrix4d mat;
-            bool ok = true;
-            
-            for (int i = 0; i < 4; ++i) {
-                QJsonArray rowArr = matrixRows[i].toArray();
-                if (rowArr.size() != 4) {
-                    ok = false; 
-                    break;
-                }
-                for (int j = 0; j < 4; ++j) {
-                    mat(i, j) = rowArr[j].toDouble();
-                }
-            }
-
-            if (ok) {
-                addOmniTransform(name, mat);
+        if (matrixRows.size() != 4) return false;
+        Eigen::Matrix4d mat;
+        for (int i = 0; i < 4; ++i) {
+            QJsonArray rowArr = matrixRows[i].toArray();
+            if (rowArr.size() != 4) return false;
+            for (int j = 0; j < 4; ++j) {
+                if (!rowArr[j].isDouble()) return false;
+                mat(i, j) = rowArr[j].toDouble();
             }
         }
+        if (!mat.allFinite()) return false;
+        pending.emplace_back(name, mat);
     }
+    for (const auto& [name, mat] : pending) addOmniTransform(name, mat);
 
     return true;
 }
@@ -2594,13 +2613,19 @@ void DataManager::updateProperty()
     m_upper3Dvalue = ui.upper3Dbox->value();
 
     if (m_lut2d) {
+        const auto before = m_lut2d->GetMTime();
         m_lut2d->SetRange(m_lower2Dvalue, m_upper2Dvalue);
+        if (before != m_lut2d->GetMTime()) emit signalUpdateSliceAppearance(true);
     }
+
+    const std::array<int, 2> volumeRange = {m_lower3Dvalue, m_upper3Dvalue};
+    if (m_appliedVolumeRange == volumeRange) return;
+    m_appliedVolumeRange = volumeRange;
 
     if (m_ctf3d) {
         m_ctf3d->RemoveAllPoints();
         m_ctf3d->AddRGBPoint(m_lower3Dvalue, m_volColors[0][0], m_volColors[0][1], m_volColors[0][2]);
-        m_ctf3d->AddRGBPoint((m_lower3Dvalue + m_upper3Dvalue) / 2.0, m_volColors[1][0], m_volColors[1][1], m_volColors[1][2]);
+        m_ctf3d->AddRGBPoint((m_lower3Dvalue + static_cast<double>(m_upper3Dvalue)) / 2.0, m_volColors[1][0], m_volColors[1][1], m_volColors[1][2]);
         m_ctf3d->AddRGBPoint(m_upper3Dvalue, m_volColors[2][0], m_volColors[2][1], m_volColors[2][2]);
     }
 
@@ -2608,29 +2633,35 @@ void DataManager::updateProperty()
         m_pwf3d->RemoveAllPoints();
         m_pwf3d->AddPoint(m_lower3Dvalue, 1.0);
         m_pwf3d->AddPoint(m_lower3Dvalue + 1.0, 0.5 * m_volOpacity);
-        m_pwf3d->AddPoint((m_lower3Dvalue + m_upper3Dvalue) / 2.0, 0.7 * m_volOpacity);
+        m_pwf3d->AddPoint((m_lower3Dvalue + static_cast<double>(m_upper3Dvalue)) / 2.0, 0.7 * m_volOpacity);
         m_pwf3d->AddPoint(m_upper3Dvalue - 1.0, 0.8 * m_volOpacity);
         m_pwf3d->AddPoint(m_upper3Dvalue, m_volOpacity);
         m_pwf3d->ClampingOff();
     }
 
-    emit signalUpdateViews();
+    emit signalUpdateVolumeAppearance();
 }
 
 
 void DataManager::onImageTableDoubleClicked(QTableWidgetItem* item)
 {
+    if (!item) return;
     int row = item->row();
+    if (m_paintActive && row != m_currentVisualImageIndex) {
+        printInfo("Finish or cancel painting before switching images.");
+        return;
+    }
     m_currentImageIndex = row;
 
     if (m_currentVisualImageIndex != -1 && m_currentVisualImageIndex == row) {
         return;
     }
-    QCoreApplication::processEvents();
 
     if (row >= 0 && row < m_images.size()) {
-        emit signalAddImage(m_images[row], row, m_currentVisualImageIndex);
+        const int previous = m_currentVisualImageIndex;
         m_currentVisualImageIndex = row;
+        emit signalAddImage(m_images[row], row, previous);
+        if (m_thresholdActive) updateThresholdMask();
     }
 }
 
@@ -2998,12 +3029,12 @@ void DataManager::onThresholdToggled(bool checked)
             return;
         }
 
-        if (m_currentImageIndex < 0 || m_currentImageIndex >= (int)m_images.size()) {
+        if (m_currentVisualImageIndex < 0 || m_currentVisualImageIndex >= (int)m_images.size()) {
             printInfo("No image loaded for threshold segmentation.");
             return;
         }
 
-        Image* img = m_images[m_currentImageIndex];
+        Image* img = m_images[m_currentVisualImageIndex];
         vtkImageData* imageData = img->getImageData();
         if (!imageData) {
             printInfo("Image data is empty.");
@@ -3158,117 +3189,69 @@ void DataManager::onThresholdToggled(bool checked)
 void DataManager::updateThresholdMask()
 {
     if (!m_thresholdActive) return;
-    if (m_currentImageIndex < 0 || m_currentImageIndex >= (int)m_images.size()) return;
+    if (m_currentVisualImageIndex < 0 || m_currentVisualImageIndex >= (int)m_images.size()) return;
 
-    Image* img = m_images[m_currentImageIndex];
+    Image* img = m_images[m_currentVisualImageIndex];
     vtkImageData* imageData = img->getImageData();
     if (!imageData) return;
-
-    // Update threshold range
-    m_imageThreshold->SetInputData(imageData);
-    m_imageThreshold->ThresholdBetween(m_lower3Dvalue, m_upper3Dvalue);
-    m_imageThreshold->Update();
-
-    // Get image extent for vtkExtractVOI (single-slice optimization)
-    int extent[6];
-    imageData->GetExtent(extent);
 
     const auto& reslices = img->getReslices();
     if (reslices.size() < 3) return;
 
-    // Build/update the mask overlay pipeline for each 2D view
-    // View mapping: reslice[0]=Axial, reslice[1]=Coronal, reslice[2]=Sagittal
+    // Nearest-neighbor sampling selects one source voxel, so threshold only
+    // that slice. The stencil keeps out-of-volume pixels off even if 0 passes.
     for (int i = 0; i < 3; ++i) {
         if (!m_thresholdOverlayActors[i]) {
-            // --- First-time creation ---
+            auto& slice = m_thresholdReslices[i];
+            slice = vtkSmartPointer<vtkImageReslice>::New();
+            slice->SetOutputDimensionality(2);
+            slice->SetInterpolationModeToNearestNeighbor();
+            slice->GenerateStencilOutputOn();
 
-            // Extract VOI: get the current slice index from the reslice matrix
-            vtkSmartPointer<vtkExtractVOI> extractVOI = vtkSmartPointer<vtkExtractVOI>::New();
-            extractVOI->SetInputConnection(m_imageThreshold->GetOutputPort());
-            // Set a single-slice VOI (will be updated each time)
-            extractVOI->SetVOI(extent[0], extent[1], extent[2], extent[3], extent[4], extent[5]);
+            auto& mask = m_thresholdSliceMasks[i];
+            mask = vtkSmartPointer<vtkImageThreshold>::New();
+            mask->SetInputConnection(slice->GetOutputPort());
+            mask->SetInValue(1);
+            mask->SetOutValue(0);
+            mask->SetOutputScalarTypeToUnsignedChar();
+            mask->SetEnableSMP(false);
+            mask->SetNumberOfThreads(1);
 
-            // Reslice the extracted VOI to 2D
-            vtkSmartPointer<vtkImageReslice> maskReslice = vtkSmartPointer<vtkImageReslice>::New();
-            maskReslice->SetInputConnection(extractVOI->GetOutputPort());
-            maskReslice->SetOutputDimensionality(2);
-            maskReslice->SetInterpolationModeToNearestNeighbor();
-            maskReslice->SetResliceAxes(reslices[i]->GetResliceAxes());
+            auto clippedMask = vtkSmartPointer<vtkImageStencil>::New();
+            clippedMask->SetInputConnection(mask->GetOutputPort());
+            clippedMask->SetStencilConnection(slice->GetStencilOutputPort());
+            clippedMask->SetBackgroundValue(0);
+            clippedMask->SetEnableSMP(false);
+            clippedMask->SetNumberOfThreads(1);
 
-            // Map binary mask to color
-            m_thresholdColorMap[i] = vtkSmartPointer<vtkImageMapToColors>::New();
-            m_thresholdColorMap[i]->SetLookupTable(m_thresholdLut);
-            m_thresholdColorMap[i]->SetInputConnection(maskReslice->GetOutputPort());
-            m_thresholdColorMap[i]->PassAlphaToOutputOn();
-            m_thresholdColorMap[i]->Update();
+            auto colors = vtkSmartPointer<vtkImageMapToColors>::New();
+            colors->SetLookupTable(m_thresholdLut);
+            colors->SetInputConnection(clippedMask->GetOutputPort());
+            colors->PassAlphaToOutputOn();
 
-            // Create overlay actor
             m_thresholdOverlayActors[i] = vtkSmartPointer<vtkImageActor>::New();
             m_thresholdOverlayActors[i]->GetMapper()->SetInputConnection(
-                m_thresholdColorMap[i]->GetOutputPort());
+                colors->GetOutputPort());
             m_thresholdOverlayActors[i]->SetOpacity(0.5);
-        } else {
-            // --- Update existing pipeline ---
-
-            // Navigate pipeline: actor <- colormap <- reslice <- extractVOI <- threshold
-            // Get the reslice filter from colormap's input
-            vtkImageReslice* maskReslice = vtkImageReslice::SafeDownCast(
-                m_thresholdColorMap[i]->GetInputConnection(0, 0)->GetProducer());
-            if (!maskReslice) continue;
-
-            // Update reslice axes to current slice position
-            maskReslice->SetResliceAxes(reslices[i]->GetResliceAxes());
-
-            // Update VOI to current slice only (for performance)
-            vtkExtractVOI* extractVOI = vtkExtractVOI::SafeDownCast(
-                maskReslice->GetInputConnection(0, 0)->GetProducer());
-            if (extractVOI) {
-                // Determine which slice index is currently shown
-                vtkMatrix4x4* axes = reslices[i]->GetResliceAxes();
-                // The slice position is in the translation component of the reslice matrix
-                // For Axial(i=0): Z slice, for Coronal(i=1): Y slice, for Sagittal(i=2): X slice
-                double pos[3] = { axes->GetElement(0, 3), axes->GetElement(1, 3), axes->GetElement(2, 3) };
-                double origin[3];
-                imageData->GetOrigin(origin);
-                double spacing[3];
-                imageData->GetSpacing(spacing);
-
-                // Compute slice index in volume coordinates
-                int axisIdx = (i == 0) ? 2 : (i == 1) ? 1 : 0;  // Axial->Z, Coronal->Y, Sagittal->X
-                int sliceIdx = static_cast<int>((pos[axisIdx] - origin[axisIdx]) / spacing[axisIdx] + 0.5);
-                // Clamp to extent
-                int lo = extent[axisIdx * 2];
-                int hi = extent[axisIdx * 2 + 1];
-                if (sliceIdx < lo) sliceIdx = lo;
-                if (sliceIdx > hi) sliceIdx = hi;
-
-                int voi[6] = { extent[0], extent[1], extent[2], extent[3], extent[4], extent[5] };
-                voi[axisIdx * 2] = sliceIdx;
-                voi[axisIdx * 2 + 1] = sliceIdx;
-                extractVOI->SetVOI(voi[0], voi[1], voi[2], voi[3], voi[4], voi[5]);
-            }
-
-            m_thresholdColorMap[i]->Update();
         }
+        m_thresholdSliceMasks[i]->ThresholdBetween(m_lower3Dvalue, m_upper3Dvalue);
     }
 
+    syncThresholdResliceAxes();
     emit signalThresholdToggled(true);
-    emit signalUpdateViews();
 }
 
 void DataManager::syncThresholdResliceAxes()
 {
-    if (!m_thresholdActive || m_currentImageIndex < 0) return;
-    Image* img = m_images[m_currentImageIndex];
+    if (!m_thresholdActive || m_currentVisualImageIndex < 0 ||
+        m_currentVisualImageIndex >= static_cast<int>(m_images.size())) return;
+    Image* img = m_images[m_currentVisualImageIndex];
     const auto& reslices = img->getReslices();
 
     for (int i = 0; i < 3; ++i) {
-        if (m_thresholdColorMap[i] && i < (int)reslices.size()) {
-            vtkImageReslice* maskReslice = vtkImageReslice::SafeDownCast(
-                m_thresholdColorMap[i]->GetInputConnection(0, 0)->GetProducer());
-            if (maskReslice && reslices[i]) {
-                maskReslice->SetResliceAxes(reslices[i]->GetResliceAxes());
-            }
+        if (m_thresholdReslices[i] && i < static_cast<int>(reslices.size()) && reslices[i]) {
+            m_thresholdReslices[i]->SetInputData(img->getImageData());
+            m_thresholdReslices[i]->SetResliceAxes(reslices[i]->GetResliceAxes());
         }
     }
 }
@@ -3291,14 +3274,14 @@ void DataManager::onPaintToggled(bool checked)
 
     if (checked) {
         // Initialize labelmap with same dimensions as current image
-        if (m_currentImageIndex < 0 || m_currentImageIndex >= (int)m_images.size()) {
+        if (m_currentVisualImageIndex < 0 || m_currentVisualImageIndex >= (int)m_images.size()) {
             printInfo("No image loaded for painting.");
             ui.paint_btn->setChecked(false);
             m_paintActive = false;
             return;
         }
 
-        Image* img = m_images[m_currentImageIndex];
+        Image* img = m_images[m_currentVisualImageIndex];
         vtkImageData* imageData = img->getImageData();
         if (!imageData) {
             printInfo("Image data is empty.");
@@ -3343,7 +3326,6 @@ void DataManager::onPaintToggled(bool checked)
             m_paintColorMap[i]->SetLookupTable(m_paintLut);
             m_paintColorMap[i]->SetInputConnection(paintReslice->GetOutputPort());
             m_paintColorMap[i]->PassAlphaToOutputOn();
-            m_paintColorMap[i]->Update();
 
             m_paintOverlayActors[i] = vtkSmartPointer<vtkImageActor>::New();
             m_paintOverlayActors[i]->GetMapper()->SetInputConnection(
@@ -3507,12 +3489,12 @@ void DataManager::onPaintToggled(bool checked)
     }
 }
 
-void DataManager::paintAtPosition(int viewIdx, double worldPos[3])
+void DataManager::paintAtPosition(int, double worldPos[3])
 {
     if (!m_paintActive || !m_paintLabelmap) return;
-    if (m_currentImageIndex < 0 || m_currentImageIndex >= (int)m_images.size()) return;
+    if (m_currentVisualImageIndex < 0 || m_currentVisualImageIndex >= (int)m_images.size()) return;
 
-    Image* img = m_images[m_currentImageIndex];
+    Image* img = m_images[m_currentVisualImageIndex];
     vtkImageData* imageData = img->getImageData();
     if (!imageData) return;
 
@@ -3530,6 +3512,7 @@ void DataManager::paintAtPosition(int viewIdx, double worldPos[3])
 
     // Paint a sphere of voxels
     int r = m_brushRadius;
+    bool changed = false;
     for (int dz = -r; dz <= r; ++dz) {
         for (int dy = -r; dy <= r; ++dy) {
             for (int dx = -r; dx <= r; ++dx) {
@@ -3546,31 +3529,25 @@ void DataManager::paintAtPosition(int viewIdx, double worldPos[3])
 
                 unsigned char* ptr = static_cast<unsigned char*>(
                     m_paintLabelmap->GetScalarPointer(ix, iy, iz));
-                if (ptr) *ptr = 1;
+                if (ptr && *ptr != 1) {
+                    *ptr = 1;
+                    changed = true;
+                }
             }
         }
     }
 
-    m_paintLabelmap->Modified();
-
-    // Update overlay for all views
-    for (int i = 0; i < 3; ++i) {
-        updatePaintOverlay(i);
+    if (changed) {
+        m_paintLabelmap->Modified();
+        emit signalUpdateSliceAppearance(false);
     }
-
-    emit signalUpdateViews();
-}
-
-void DataManager::updatePaintOverlay(int viewIdx)
-{
-    if (!m_paintActive || !m_paintColorMap[viewIdx]) return;
-    m_paintColorMap[viewIdx]->Update();
 }
 
 void DataManager::syncPaintResliceAxes()
 {
-    if (!m_paintActive || m_currentImageIndex < 0) return;
-    Image* img = m_images[m_currentImageIndex];
+    if (!m_paintActive || m_currentVisualImageIndex < 0 ||
+        m_currentVisualImageIndex >= static_cast<int>(m_images.size())) return;
+    Image* img = m_images[m_currentVisualImageIndex];
     const auto& reslices = img->getReslices();
 
     for (int i = 0; i < 3; ++i) {

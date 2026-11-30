@@ -54,7 +54,7 @@ public:
 	/**
 	 * @brief Parses data from a BX2 reply that has been read into the buffer.
 	 */
-	GbfFrame(BufferedReader& reader, int dataItems);
+	GbfFrame(BufferedReader& reader, int dataItems, int depth);
 
 	/**
 	 * @brief Frees memory for any frameData that was allocated.
@@ -81,8 +81,7 @@ public:
 class GbfFrameDataItem
 {
 public:
-	GbfFrameDataItem(BufferedReader& reader);
-	virtual ~GbfFrameDataItem(){};
+	GbfFrameDataItem(BufferedReader& reader, int depth);
 
 	/**
 	 * @brief Returns a string representation of the data for debugging purposes.
@@ -108,7 +107,7 @@ public:
 	uint32_t timespec_ns;
 
 	//! This container holds other GbfComponents containing the data
-	GbfContainer* frameData;
+	std::unique_ptr<GbfContainer> frameData;
 };
 
 #endif // GBF_FRAME_HPP

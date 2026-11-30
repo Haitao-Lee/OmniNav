@@ -285,13 +285,13 @@ int CombinedApi::loadActiveDummyTool() const
 	return portHandleRequest("********", "*", "0", "00", "01");
 }
 
-void CombinedApi::loadSromToPort(std::string romFilePath, int portHandle) const
+bool CombinedApi::loadSromToPort(std::string romFilePath, int portHandle) const
 {
 	// If the port handle is invalid, print an error message and return
 	if (portHandle < 0)
 	{
 		// std::cout << "Invalid port handle: " << portHandle << std::endl;
-		return;
+		return false;
 	}
 
 	// If the .rom file cannot be opened, print an error message and return
@@ -299,15 +299,17 @@ void CombinedApi::loadSromToPort(std::string romFilePath, int portHandle) const
 	if (!inputFileStream.is_open())
 	{
 		// std::cout << "Cannot open file: " + romFilePath << std::endl;
-		return;
+		return false;
 	}
 
 	// Read the entire file and convert it to ASCII hex characters
 	std::stringstream romStream;
 	romStream << std::setfill('0') << std::hex;
-	while (!inputFileStream.eof())
+	char rawByte = 0;
+	while (inputFileStream.get(rawByte))
 	{
-		romStream << std::setw(2)  << inputFileStream.get();
+		// Cast through unsigned char so bytes above 0x7F are formatted as two hex digits.
+		romStream << std::setw(2) << static_cast<int>(static_cast<unsigned char>(rawByte));
 	}
 	inputFileStream.close();
 
@@ -316,8 +318,15 @@ void CombinedApi::loadSromToPort(std::string romFilePath, int portHandle) const
 	const int messageSizeChars = 128;
 	const int messageSizeBytes = 64;
 	std::string toolDefinition = romStream.str();
+	if (toolDefinition.empty())
+	{
+		return false;
+	}
 	int remainder = toolDefinition.size() % messageSizeChars;
-	toolDefinition.append((messageSizeChars - remainder), '0');
+	if (remainder != 0)
+	{
+		toolDefinition.append((messageSizeChars - remainder), '0');
+	}
 	const int totalIterations =  (int)toolDefinition.size() / messageSizeChars;
 	std::string command = "";
 	int errorCode = 0;
@@ -339,12 +348,15 @@ void CombinedApi::loadSromToPort(std::string romFilePath, int portHandle) const
 		if (errorCode != 0)
 		{
 			// std::cout << "PVWR returned error: " << errorToString(errorCode) << std::endl;
-			return;
+			return false;
 		}
 
 		// Reset the stringstream used to print fixed width address sizes
 		startAddressStream.str("");
+		startAddressStream.clear();
 	}
+
+	return true;
 }
 
 int CombinedApi::startTracking() const
@@ -658,7 +670,8 @@ std::string CombinedApi::errorToString(int errorCode)
 
 std::string CombinedApi::getWarningString(int warnCode)
 {
-	if (warnCode < 0 || warnCode >= sizeof(warningStrings))
+	const int warningCount = static_cast<int>(sizeof(warningStrings) / sizeof(warningStrings[0]));
+	if (warnCode < 0 || warnCode >= warningCount)
 	{
 		return "Warning code not found.";
 	}
@@ -670,7 +683,8 @@ std::string CombinedApi::getWarningString(int warnCode)
 
 std::string CombinedApi::getErrorString(int errorCode)
 {
-	if (errorCode < 0 || errorCode >= sizeof(errorStrings))
+	const int errorCount = static_cast<int>(sizeof(errorStrings) / sizeof(errorStrings[0]));
+	if (errorCode < 0 || errorCode >= errorCount)
 	{
 		return "Error code not found.";
 	}

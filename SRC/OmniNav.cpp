@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QSignalBlocker>
 #include <QDebug>
 #include <vtkVolumeCollection.h>
 #include <vtkImageActor.h>
@@ -50,33 +51,11 @@ void OmniNav::init()
 
     if (!dataManager) return;
 
-    QJsonObject base_config = getConfig();
-    QJsonObject displayConfig = base_config["display"].toObject();
-    QJsonObject colorsConfig = displayConfig["colors"].toObject();
-
-    QColor topColor(Qt::white); 
-    if (colorsConfig.contains("top_3d_color")) {
-        QJsonArray topColorArr = colorsConfig["top_3d_color"].toArray();
-        if (topColorArr.size() >= 3) {
-            topColor.setRgbF(
-                topColorArr.at(0).toDouble(1.0),
-                topColorArr.at(1).toDouble(1.0),
-                topColorArr.at(2).toDouble(1.0)
-            );
-        }
-    }
-
-    QColor botColor(Qt::white); 
-    if (colorsConfig.contains("bottom_3d_color")) {
-        QJsonArray botColorArr = colorsConfig["bottom_3d_color"].toArray();
-        if (botColorArr.size() >= 3) {
-            botColor.setRgbF(
-                botColorArr.at(0).toDouble(1.0),
-                botColorArr.at(1).toDouble(1.0),
-                botColorArr.at(2).toDouble(1.0)
-            );
-        }
-    }
+    // Base has already resolved and validated the display configuration.
+    const auto* top = m_renderers[VIEW3D]->GetBackground2();
+    const auto* bottom = m_renderers[VIEW3D]->GetBackground();
+    const QColor topColor = QColor::fromRgbF(top[0], top[1], top[2]);
+    const QColor botColor = QColor::fromRgbF(bottom[0], bottom[1], bottom[2]);
 
     auto updateBtnColor = [](QPushButton* btn, const QString& colorName) {
         QString style = btn->styleSheet();
@@ -253,6 +232,9 @@ void OmniNav::createActions()
             auto* paintData = new PaintClientData{this, i};
             vtkNew<vtkCallbackCommand> paintCallback;
             paintCallback->SetClientData(paintData);
+            paintCallback->SetClientDataDeleteCallback([](void* data) {
+                delete static_cast<PaintClientData*>(data);
+            });
             paintCallback->SetCallback([](vtkObject* caller, unsigned long, void* clientData, void*){
                 auto* data = static_cast<PaintClientData*>(clientData);
                 data->self->handlePaintMouse(data->viewIdx, caller);
@@ -265,9 +247,16 @@ void OmniNav::createActions()
     if (dataManager) {
         connect(dataManager.get(), &DataManager::color3DChanged, this, &OmniNav::on3DColorChanged);
         connect(dataManager.get(), &DataManager::signalUpdateViews, this, [this]() {
+            if (m_projectActive) syncContourAppearance();
             updateViews();
-            if (m_projectActive) renderContourViews();
         });
+        connect(dataManager.get(), &DataManager::signalUpdateSliceAppearance, this,
+                [this](bool update3DSlicePlanes) {
+            requestRender({AXIAL, CORNAL, SAGITA});
+            if (update3DSlicePlanes && m_slicePlanesActive) requestRender({VIEW3D});
+        });
+        connect(dataManager.get(), &DataManager::signalUpdateVolumeAppearance, this,
+                [this]() { requestRender({VIEW3D}); });
         connect(dataManager.get(), &DataManager::signalAddImage, this, &OmniNav::onAddImage);
         connect(dataManager.get(), &DataManager::signalDeleteImage, this, &OmniNav::onDeleteImage);
         connect(dataManager.get(), &DataManager::signalAddMesh, this, &OmniNav::onAddMesh);
@@ -386,7 +375,7 @@ void OmniNav::createActions()
         });
 
         connect(opticalNavigation.get(), &OpticalNavigation::reqUpdateTransform, [=](QString name, Eigen::Matrix4d mat){
-            dataManager->addOmniTransform(name, mat);
+            dataManager->setOmniTransform(name, mat);
         });
 
         connect(opticalNavigation.get(), &OpticalNavigation::setToolCalibrationTransform, [=](QString name, Eigen::Matrix4d mat){
@@ -520,9 +509,7 @@ void OmniNav::on3DColorChanged(QColor top, QColor bottom)
         getRenderers()[view3DIndex]->SetGradientBackground(true);
     }
 
-    if (getVtkRenderWindows().size() > view3DIndex && getVtkRenderWindows()[view3DIndex]) {
-        getVtkRenderWindows()[view3DIndex]->Render();
-    }
+    requestRender({VIEW3D});
 }
 
 
@@ -550,7 +537,6 @@ void OmniNav::onAddImage(Image* dicom, int row, int last)
 
 
     if (last != -1 && last < dataManager->getImages().size()) {
-        QCoreApplication::processEvents();
         std::vector<vtkSmartPointer<vtkProp>> lastActors = dataManager->getImages()[last]->getActors();
         if (lastActors.size() > 1) {
             m_renderers[1]->RemoveViewProp(lastActors[1]);
@@ -559,7 +545,6 @@ void OmniNav::onAddImage(Image* dicom, int row, int last)
 
     int views2D[] = {0, 2, 3};
     for (int i : views2D) {
-        QCoreApplication::processEvents();
         m_renderers[i]->RemoveAllViewProps();
     }
 
@@ -574,34 +559,28 @@ void OmniNav::onAddImage(Image* dicom, int row, int last)
     };
 
     for (int i : viewOrder) {
-        QCoreApplication::processEvents();
         if (i == 1) {
             resetCamera(m_renderers[0], 1, viewUp[0]);
             resetCamera(m_renderers[2], 1, viewUp[2]);
             resetCamera(m_renderers[3], 1, viewUp[3]);
-            QCoreApplication::processEvents();
             m_renderers[i]->AddViewProp(currentActors[i]);
-            QCoreApplication::processEvents();
             
             int num_of_actors = m_renderers[i]->GetViewProps()->GetNumberOfItems();
             if (num_of_actors > 0) {
                 resetCamera(m_renderers[i], 0, viewUp[i]);
             }
         } else {
-            QCoreApplication::processEvents();
             // Swap scrollbar[2] and [3] max values to match onUpdateSlice mapping:
             // scrollbar[2] controls Y → needs Y range; scrollbar[3] controls X → needs X range.
             int maxVal = extent_range[i];
             if (i == 2) maxVal = extent_range[3];  // scrollbar[2] gets Y range
             if (i == 3) maxVal = extent_range[2];  // scrollbar[3] gets X range
-            m_uiDisplays[i]->getUi().scrollbar->setMaximum(maxVal);
-            QCoreApplication::processEvents();
-            m_uiDisplays[i]->getUi().scrollbar->setValue(maxVal / 2);
-            QCoreApplication::processEvents();
+            auto* scroll = m_uiDisplays[i]->getUi().scrollbar;
+            const QSignalBlocker block(scroll);
+            scroll->setMaximum(maxVal);
+            scroll->setValue(maxVal / 2);
             m_renderers[i]->AddViewProp(currentActors[i]);
-            QCoreApplication::processEvents();
         }
-        m_vtkRenderWindows[i]->Render();
     }
 
     double tmp_lineCenter[3] = {0.0, 0.0, 0.0};
@@ -631,23 +610,36 @@ void OmniNav::onAddImage(Image* dicom, int row, int last)
     onResetCammera3();
     onResetCammera1();
 
+    if (m_projectActive) initProjectPipelines();
+    if (m_slicePlanesActive) onSlicePlanesToggled(true);
     updateViews();
 }
 
 void OmniNav::onDeleteImage(Image* dicom)
 {
-    // todo
+    const auto actors = dicom->getActors();
+    for (size_t i = 0; i < actors.size() && i < static_cast<size_t>(m_renderers.size()); ++i) {
+        m_renderers[static_cast<int>(i)]->RemoveViewProp(actors[i]);
+    }
+    for (int view : {AXIAL, CORNAL, SAGITA}) {
+        auto* scroll = m_uiDisplays[view]->getUi().scrollbar;
+        const QSignalBlocker block(scroll);
+        scroll->setRange(0, 0);
+    }
+    for (auto& plane : m_slicePlaneActors) plane = nullptr;
+    clearProjectPipelines();
+    updateViews();
 }
 
 
 void OmniNav::onAddMesh(Model3D* Mesh)
 {
     m_renderers[1]->AddActor(Mesh->getActor());
-    m_vtkRenderWindows[1]->Render();
     if (m_projectActive) {
         initProjectPipelines();
+        requestRender({AXIAL, CORNAL, SAGITA});
     }
-    updateViews();
+    requestRender({VIEW3D});
 }
 
 void OmniNav::onDeleteMesh(Model3D* Mesh)
@@ -678,9 +670,13 @@ void OmniNav::onDeleteMesh(Model3D* Mesh)
     if (m_projectActive) {
         m_projectPipelines.erase(
             std::remove_if(m_projectPipelines.begin(), m_projectPipelines.end(),
-                [Mesh](const ProjectPipeline& p) { return p.sourceMesh == Mesh; }),
+                [this, Mesh](const ProjectPipeline& p) {
+                    if (p.sourceMesh != Mesh) return false;
+                    m_contourRenderers[p.contourRendererIdx]->RemoveActor(p.actor);
+                    return true;
+                }),
             m_projectPipelines.end());
-        renderContourViews();
+        syncContourAppearance();
     }
 
     updateViews();
@@ -689,10 +685,9 @@ void OmniNav::onDeleteMesh(Model3D* Mesh)
 void OmniNav::onAddLandmark(Landmark* Landmark)
 {
     m_renderers[1]->AddActor(Landmark->getActor());
-    m_vtkRenderWindows[1]->Render();
     onUpdateInfo2OpticalNavigation();
     onUpdateInfo2PunctureRobot();
-    updateViews();
+    requestRender({VIEW3D});
 }
 
 void OmniNav::onDeleteLandmark(Landmark* landmark)
@@ -731,13 +726,9 @@ void OmniNav::onAddTool(Tool* tool)
     if (m_renderers[1] && tool->getActor()) {
         m_renderers[1]->AddActor(tool->getActor());
     }
-    if (m_vtkRenderWindows[1]) {
-        m_vtkRenderWindows[1]->Render();
-    }
-    
     onUpdateInfo2OpticalNavigation();
     onUpdateInfo2PunctureRobot();
-    updateViews();
+    requestRender({VIEW3D});
 }
 
 void OmniNav::onDeleteTool(Tool* tool)
@@ -875,21 +866,16 @@ void OmniNav::onUpdateNavigationInfo2DataManager(const QVector<TrackedTool>& too
     auto dataManager = getModule<DataManager>();
     if (!dataManager) return;
 
-    auto toolCache = dataManager->getToolCache(); 
-    auto tableToolRowCache = dataManager->getTableToolRowCache(); 
+    const auto& toolCache = dataManager->getToolCache();
+    const auto& tableToolRowCache = dataManager->getTableToolRowCache();
     auto table = dataManager->getUi().tool_tw;
-    auto meshTable = dataManager->getUi().mesh_tw;
-    auto landmarkTable = dataManager->getUi().landmark_tw;
-    
-    const std::vector<Model3D*>& meshes = dataManager->getMeshes();
-    const std::vector<Landmark*>& landmarks = dataManager->getLandmarks();
 
     // -------------------------------------------------------------
     // Part 1: Update the tool table (UI display only; keep unchanged).
     // -------------------------------------------------------------
     for (const auto& data : tools) {
-        if (tableToolRowCache.contains(data.name)) {
-            int row = tableToolRowCache[data.name];
+        const int row = tableToolRowCache.value(data.name, -1);
+        if (row >= 0) {
 
             // 1. Update the handle.
             QTableWidgetItem* handleItem = table->item(row, 8);
@@ -930,8 +916,7 @@ void OmniNav::onUpdateNavigationInfo2DataManager(const QVector<TrackedTool>& too
                     displayMatrix[i][j] = data.matrix(i,j);
 
             // If the cache has data (usually does), override with the processed (flip/pivot) matrix.
-            if (toolCache.contains(data.name)) {
-                Tool* tool = toolCache[data.name];
+            if (Tool* tool = toolCache.value(data.name)) {
                 vtkMatrix4x4* finalMat = tool->getFinalMatrix(); 
                 if (finalMat) {
                     for(int i=0; i<4; i++) 
@@ -1072,7 +1057,8 @@ void OmniNav::onUpdateNavigationInfo2DataManager(const QVector<TrackedTool>& too
     //     }
     // }
 
-    updateViews();
+    // Tracked tool actors live in the 3D renderer, not in the CT views.
+    requestRender({VIEW3D});
 }
 
 
@@ -1214,7 +1200,7 @@ void OmniNav::onProjectToggled(bool on)
         initProjectPipelines();
     }
 
-    updateViews();
+    requestRender({AXIAL, CORNAL, SAGITA});
 }
 
 // ============================================================
@@ -1243,7 +1229,7 @@ void OmniNav::onThresholdToggled(bool on)
         }
     }
 
-    updateViews();
+    requestRender({AXIAL, CORNAL, SAGITA});
 }
 
 void OmniNav::onLocationToggled(bool on)
@@ -1285,8 +1271,6 @@ void OmniNav::onSlicePlanesToggled(bool on)
 
             m_renderers[1]->AddActor(m_slicePlaneActors[i]);
         }
-
-        m_vtkRenderWindows[1]->Render();
     } else {
         // Remove slice plane actors
         for (int i = 0; i < 3; ++i) {
@@ -1294,10 +1278,9 @@ void OmniNav::onSlicePlanesToggled(bool on)
                 m_renderers[1]->RemoveActor(m_slicePlaneActors[i]);
             }
         }
-        m_vtkRenderWindows[1]->Render();
     }
 
-    updateViews();
+    requestRender({VIEW3D});
 }
 
 void OmniNav::updateSlicePlanes()
@@ -1344,7 +1327,7 @@ void OmniNav::onPaintToggled(bool on)
         }
     }
 
-    updateViews();
+    requestRender({AXIAL, CORNAL, SAGITA});
 }
 
 void OmniNav::handlePaintMouse(int viewIdx, vtkObject* caller)
@@ -1374,10 +1357,8 @@ void OmniNav::handlePaintMouse(int viewIdx, vtkObject* caller)
 // ============================================================
 void OmniNav::onResetCamera()
 {
-    for (int i = 0; i < 4; ++i) {
-        if (m_renderers[i]) {
-            m_renderers[i]->ResetCamera();
-        }
+    for (const auto& renderer : m_renderers) {
+        resetCameraToBounds(renderer);
     }
     updateViews();
 }
@@ -1536,8 +1517,7 @@ void OmniNav::initProjectPipelines()
         }
     }
 
-    // Render contour views only.
-    renderContourViews();
+    syncContourAppearance();
 }
 
 void OmniNav::updateProjectSlice()
@@ -1597,7 +1577,7 @@ void OmniNav::updateProjectSlice()
     resliceOrigins[1][2] = imageCenterZ;  // Coronal Z
     resliceOrigins[2][2] = imageCenterZ;  // Sagittal Z
 
-    bool anyChanged = false;
+    std::bitset<ALLWIN> changedViews;
 
     for (auto& p : m_projectPipelines) {
         // Use reslice origin (not crosshair) so contour aligns with image.
@@ -1629,16 +1609,18 @@ void OmniNav::updateProjectSlice()
         p.cachedTransform->Translate(-rcx, -rcy, -rcz);
         p.cachedTransform->Modified();
 
-        anyChanged = true;
+        changedViews.set(p.contourRendererIdx);
     }
 
-    // Only render if something actually changed.
-    if (anyChanged) {
-        renderContourViews();
+    for (int view : {AXIAL, CORNAL, SAGITA}) {
+        if (changedViews.test(view)) {
+            updateContourClipping(view);
+            requestRender({view});
+        }
     }
 }
 
-void OmniNav::renderContourViews()
+void OmniNav::syncContourAppearance()
 {
     // Sync contour properties with source mesh.
     for (auto& p : m_projectPipelines) {
@@ -1650,23 +1632,17 @@ void OmniNav::renderContourViews()
         }
     }
 
-    auto renderers = getRenderers();
-    auto vtkWindows = getVtkRenderWindows();
-
-    // Expand clipping range so the cut contour is not clipped.
-    for (int i : {0, 2, 3}) {
-        if (i < renderers.size() && renderers[i]) {
-            vtkCamera* cam = renderers[i]->GetActiveCamera();
-            if (cam) {
-                cam->SetClippingRange(0.01, 5000.0);
-            }
-        }
+    for (int view : {AXIAL, CORNAL, SAGITA}) {
+        updateContourClipping(view);
     }
+}
 
-    // Render only the 2D views (0=Axial, 2=Coronal, 3=Sagittal), skip 3D (1).
-    for (int i : {0, 2, 3}) {
-        if (i < vtkWindows.size() && vtkWindows[i]) {
-            vtkWindows[i]->Render();
+void OmniNav::updateContourClipping(int view)
+{
+    // Expand the clipping range so the cut contour stays visible.
+    if (view < m_renderers.size() && m_renderers[view]) {
+        if (auto* camera = m_renderers[view]->GetActiveCamera()) {
+            camera->SetClippingRange(0.01, 5000.0);
         }
     }
 }
@@ -1675,12 +1651,11 @@ void OmniNav::onUpdateSlice(int view_num)
 {
     auto dataManager = getModule<DataManager>();
     if (!dataManager)  return;
-    if (dataManager->getCurrentVisualImageIndex() == -1)
-    {
-        return;
-    }
-
-    vtkImageData* vtk_img = dataManager->getImages()[dataManager->getCurrentVisualImageIndex()]->getImageData();
+    const int index = dataManager->getCurrentVisualImageIndex();
+    const auto& images = dataManager->getImages();
+    if (index < 0 || index >= static_cast<int>(images.size())) return;
+    Image* image = images[index];
+    vtkImageData* vtk_img = image->getImageData();
 
     int extent[6];
     double spacing[3];
@@ -1719,9 +1694,7 @@ void OmniNav::onUpdateSlice(int view_num)
     m_lineCenter[2] = tmp_lineCenter[2];
 
     double adjustPos[3] = { m_lineCenter[0], m_lineCenter[1], m_lineCenter[2] };
-    dataManager->getImages()[dataManager->getCurrentVisualImageIndex()]->adjustActors(adjustPos);
-
-    updateView(view_num);
+    const auto changedSlices = image->adjustActors(adjustPos);
 
     // Update 2D projection if active.
     if (m_projectActive) {
@@ -1739,8 +1712,15 @@ void OmniNav::onUpdateSlice(int view_num)
     }
 
     // Update slice planes in 3D view.
-    if (m_slicePlanesActive) {
+    if (m_slicePlanesActive && changedSlices.any()) {
         updateSlicePlanes();
+        requestRender({VIEW3D});
+    }
+
+    updateView(view_num);
+    const int sliceViews[] = {AXIAL, CORNAL, SAGITA};
+    for (size_t i = 0; i < changedSlices.size(); ++i) {
+        if (changedSlices.test(i)) requestRender({sliceViews[i]});
     }
 }
 
@@ -1938,7 +1918,7 @@ void OmniNav::onChangeVolumeVisualState(bool state)
         volume = volumes->GetNextVolume();
     }
 
-    updateViews();
+    requestRender({VIEW3D});
 }
 
 

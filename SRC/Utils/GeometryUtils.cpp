@@ -2,6 +2,7 @@
 #include <random>
 #include <algorithm>
 #include <numeric>
+#include <stdexcept>
 #include <vtkLandmarkTransform.h>
 #include <vtkPoints.h>
 #include <vtkSmartPointer.h>
@@ -160,67 +161,43 @@ vtkSmartPointer<vtkPolyData> GeometryUtils::eigenToVtkPoly(const Eigen::MatrixXd
 
 Eigen::Matrix4d GeometryUtils::computeRegistration(const Eigen::MatrixXd& sourcePts, const Eigen::MatrixXd& targetPts) 
 {
-    int n = sourcePts.rows();
-    if (n == 0 || sourcePts.rows() != targetPts.rows()) return Eigen::Matrix4d::Identity();
-
-    Eigen::Matrix4d resultMat = Eigen::Matrix4d::Identity();
-
-    // === Case A: only 1 point (translation alignment) ===
-    if (n == 1) {
-        // Intuitive solution: translation only, T = Target - Source.
-        Eigen::Vector3d s = sourcePts.row(0);
-        Eigen::Vector3d t = targetPts.row(0);
-        Eigen::Vector3d translation = t - s;
-        resultMat.block<3, 1>(0, 3) = translation;
+    const auto n = sourcePts.rows();
+    if (n < 3 || n != targetPts.rows() || sourcePts.cols() != 3 || targetPts.cols() != 3 ||
+        !sourcePts.allFinite() || !targetPts.allFinite()) {
+        throw std::invalid_argument("Rigid registration requires at least three finite point pairs.");
     }
-    // === Case B: only 2 points (anchor alignment + axis alignment) ===
-    // Use the first point as the anchor (needle tip fixed) and swing the tail. 
-    else if (n == 2) {
-        // 1. Get points.
-        Eigen::Vector3d s1 = sourcePts.row(0); // Anchor (needle tip).
-        Eigen::Vector3d s2 = sourcePts.row(1); // Direction point (needle tail).
-        Eigen::Vector3d t1 = targetPts.row(0);
-        Eigen::Vector3d t2 = targetPts.row(1);
 
-        // 2. Compute vectors.
-        Eigen::Vector3d v_source = s2 - s1;
-        Eigen::Vector3d v_target = t2 - t1;
-
-        // 3. Compute rotation (rotate Source vector to Target vector).
-        v_source.normalize();
-        v_target.normalize();
-        
-        // FromTwoVectors computes the minimal rotation from v_source to v_target.
-        Eigen::Quaterniond q = Eigen::Quaterniond::FromTwoVectors(v_source, v_target);
-        Eigen::Matrix3d R = q.toRotationMatrix();
-
-        // 4. Compute translation.
-        // Logic: rotate first; S1 may drift, so move the rotated S1 back to T1.
-        // T = T1 - (R * S1)
-        Eigen::Vector3d translation = t1 - (R * s1);
-
-        resultMat.block<3, 3>(0, 0) = R;
-        resultMat.block<3, 1>(0, 3) = translation;
+    // A line does not constrain rotation about its own axis.
+    const auto hasPlane = [](const Eigen::MatrixXd& points) {
+        Eigen::MatrixXd centered = points.rowwise() - points.colwise().mean();
+        if (!centered.allFinite()) return false;
+        const Eigen::JacobiSVD<Eigen::MatrixXd> svd(centered);
+        const auto& values = svd.singularValues();
+        return values.allFinite() && values[0] > 0.0 && values[1] > values[0] * 1e-6;
+    };
+    if (!hasPlane(sourcePts) || !hasPlane(targetPts)) {
+        throw std::invalid_argument("Choose non-collinear landmarks in both point sets.");
     }
-    // === Case C: 3 or more points (SVD rigid registration) ===
-    else {
-        // ... (Keep the original VTK/SVD logic; this is the mathematically optimal solution.) ...
-        vtkSmartPointer<vtkPoints> vtkSourcePts = vtkSmartPointer<vtkPoints>::New();
-        vtkSmartPointer<vtkPoints> vtkTargetPts = vtkSmartPointer<vtkPoints>::New();
-        for (int i = 0; i < n; ++i) {
-            vtkSourcePts->InsertNextPoint(sourcePts(i, 0), sourcePts(i, 1), sourcePts(i, 2));
-            vtkTargetPts->InsertNextPoint(targetPts(i, 0), targetPts(i, 1), targetPts(i, 2));
-        }
-        vtkSmartPointer<vtkLandmarkTransform> landmarkTransform = vtkSmartPointer<vtkLandmarkTransform>::New();
-        landmarkTransform->SetSourceLandmarks(vtkSourcePts);
-        landmarkTransform->SetTargetLandmarks(vtkTargetPts);
-        landmarkTransform->SetModeToRigidBody();
-        landmarkTransform->Update();
-        
-        vtkSmartPointer<vtkMatrix4x4> vtkMat = landmarkTransform->GetMatrix();
-        for (int i = 0; i < 4; ++i) 
-            for (int j = 0; j < 4; ++j) 
-                resultMat(i, j) = vtkMat->GetElement(i, j);
+
+    auto vtkSourcePts = vtkSmartPointer<vtkPoints>::New();
+    auto vtkTargetPts = vtkSmartPointer<vtkPoints>::New();
+    for (Eigen::Index i = 0; i < n; ++i) {
+        vtkSourcePts->InsertNextPoint(sourcePts(i, 0), sourcePts(i, 1), sourcePts(i, 2));
+        vtkTargetPts->InsertNextPoint(targetPts(i, 0), targetPts(i, 1), targetPts(i, 2));
+    }
+    auto landmarkTransform = vtkSmartPointer<vtkLandmarkTransform>::New();
+    landmarkTransform->SetSourceLandmarks(vtkSourcePts);
+    landmarkTransform->SetTargetLandmarks(vtkTargetPts);
+    landmarkTransform->SetModeToRigidBody();
+    landmarkTransform->Update();
+
+    Eigen::Matrix4d resultMat;
+    auto* vtkMat = landmarkTransform->GetMatrix();
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) resultMat(i, j) = vtkMat->GetElement(i, j);
+    }
+    if (!resultMat.allFinite()) {
+        throw std::runtime_error("Rigid registration produced an invalid transform.");
     }
 
     return resultMat;

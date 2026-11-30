@@ -5,21 +5,24 @@ struct EasyDataIO::impl {
     size_t readPos = 0, writePos = 0;
 
     bool readRawBytes(nonstd::span<char> buffer_out) {
-        if (readPos + buffer_out.size() > buffer.size()) return false;
+        if (readPos > buffer.size() || buffer_out.size() > buffer.size() - readPos) return false;
+        if (buffer_out.empty()) return true;
         std::copy_n(buffer.data() + readPos, buffer_out.size(), buffer_out.data());
         readPos += buffer_out.size();
         return true;
     }
 
     bool writeRawBytes(nonstd::span<const char> buffer_in) {
-        if (writePos + buffer_in.size() > buffer.size()) return false;
+        if (writePos > buffer.size() || buffer_in.size() > buffer.size() - writePos) return false;
+        if (buffer_in.empty()) return true;
         std::copy_n(buffer_in.data(), buffer_in.size(), buffer.data() + writePos);
         writePos += buffer_in.size();
         return true;
     }
 
     bool readRestBytes(nonstd::span<char> buffer_out) {
-        if (readPos + buffer_out.size() < buffer.size()) return false;
+        if (readPos > buffer.size() || buffer_out.size() < buffer.size() - readPos) return false;
+        if (readPos == buffer.size()) return true;
         std::copy(buffer.data() + readPos, buffer.data() + buffer.size(), buffer_out.data());
         readPos = buffer.size();
         return true;

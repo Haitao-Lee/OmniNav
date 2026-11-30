@@ -5,6 +5,8 @@
 #include <QStringList>
 #include <QDebug>
 #include <cmath>
+#include <cstring>
+#include <limits>
 
 #include <vtkDICOMImageReader.h>
 #include <vtkNIFTIImageReader.h>
@@ -170,36 +172,88 @@ Image::~Image()
 
 bool Image::loadFile()
 {
+    m_loadError.clear();
+    const auto fail = [this](const char* reason) {
+        m_loadError = reason;
+        return false;
+    };
     QString qPath = QString::fromStdString(m_path);
     qPath.replace("\\", "/");
     QFileInfo fileInfo(qPath);
 
-    if (!fileInfo.exists()) return false;
+    if (!fileInfo.exists()) return fail("The image path does not exist.");
 
     vtkSmartPointer<vtkImageData> tempImage = nullptr;
-    bool isDcm = false;
 
     if (fileInfo.isDir() || fileInfo.suffix().toLower() == "dcm")
     {
-        isDcm = true;
         typedef itk::Image<short, 3> ITKImageType;
         typedef itk::ImageSeriesReader<ITKImageType> ITKReaderType;
 
-        auto nameGenerator = itk::GDCMSeriesFileNames::New();
-        nameGenerator->SetDirectory(qPath.toLocal8Bit().constData());
-        
-        auto fileNames = nameGenerator->GetInputFileNames();
-        if (fileNames.empty()) return false;
-
-        auto itkReader = ITKReaderType::New();
-        auto gdcmIO = itk::GDCMImageIO::New();
-        itkReader->SetImageIO(gdcmIO);
-        itkReader->SetFileNames(fileNames);
-
         try {
+            auto nameGenerator = itk::GDCMSeriesFileNames::New();
+            nameGenerator->SetUseSeriesDetails(true);
+            nameGenerator->AddSeriesRestriction("0020|0012");  // Acquisition Number
+            nameGenerator->AddSeriesRestriction("0020|0100");  // Temporal Position Identifier
+            const QString directory = fileInfo.isDir() ? fileInfo.absoluteFilePath() : fileInfo.absolutePath();
+            nameGenerator->SetDirectory(directory.toLocal8Bit().constData());
+            const auto series = nameGenerator->GetSeriesUIDs();
+            if (series.empty()) return fail("No DICOM series was found.");
+
+            std::vector<std::string> fileNames;
+            if (fileInfo.isDir()) {
+                if (series.size() != 1) {
+                    return fail("This folder contains multiple DICOM series or acquisitions. Select a DICOM file from the intended series.");
+                }
+                fileNames = nameGenerator->GetFileNames(series.front());
+            } else {
+                const QString selected = fileInfo.canonicalFilePath();
+#ifdef _WIN32
+                constexpr auto caseSensitivity = Qt::CaseInsensitive;
+#else
+                constexpr auto caseSensitivity = Qt::CaseSensitive;
+#endif
+                for (const auto& id : series) {
+                    const auto& members = nameGenerator->GetFileNames(id);
+                    for (const auto& name : members) {
+                        const QFileInfo member(QString::fromLocal8Bit(name.c_str()));
+                        if (member.canonicalFilePath().compare(selected, caseSensitivity) == 0) {
+                            fileNames = members;
+                            break;
+                        }
+                    }
+                    if (!fileNames.empty()) break;
+                }
+            }
+            if (fileNames.empty()) return fail("The selected file does not belong to a readable DICOM series.");
+
+            auto itkReader = ITKReaderType::New();
+            auto gdcmIO = itk::GDCMImageIO::New();
+            itkReader->SetImageIO(gdcmIO);
+            itkReader->SetFileNames(fileNames);
+            itkReader->ForceOrthogonalDirectionOff();
+            itkReader->UpdateOutputInformation();
+
+            const auto direction = itkReader->GetOutput()->GetDirection();
+            for (int row = 0; row < 3; ++row) {
+                for (int col = 0; col < 3; ++col) {
+                    const double expected = row == col ? 1.0 : 0.0;
+                    if (!(std::abs(direction[row][col] - expected) <= 1e-6)) {
+                        return fail("This DICOM series has a non-axis-aligned or reoriented geometry that this build cannot safely display.");
+                    }
+                }
+            }
             itkReader->Update();
             
-            const itk::MetaDataDictionary& dict = *(itkReader->GetMetaDataDictionaryArray()->at(0));
+            const auto* dictionaries = itkReader->GetMetaDataDictionaryArray();
+            if (!dictionaries || dictionaries->empty() || !dictionaries->front()) {
+                return fail("The DICOM series has no readable image metadata.");
+            }
+            const auto& dict = *dictionaries->front();
+            std::string orientation;
+            if (!itk::ExposeMetaData<std::string>(dict, "0020|0037", orientation) || orientation.empty()) {
+                return fail("DICOM Image Orientation (Patient) is missing.");
+            }
             std::string pName;
             itk::ExposeMetaData<std::string>(dict, "0010|0010", pName);
             m_patientName = pName;
@@ -217,6 +271,14 @@ bool Image::loadFile()
             ITKImageType::SizeType size = region.GetSize();
             ITKImageType::SpacingType spacing = itkImage->GetSpacing();
             ITKImageType::PointType origin = itkImage->GetOrigin();
+            size_t numBytes = sizeof(short);
+            for (int axis = 0; axis < 3; ++axis) {
+                if (size[axis] == 0 || size[axis] > std::numeric_limits<int>::max() ||
+                    size[axis] > std::numeric_limits<size_t>::max() / numBytes) {
+                    return fail("The DICOM volume dimensions are invalid.");
+                }
+                numBytes *= size[axis];
+            }
 
             tempImage = vtkSmartPointer<vtkImageData>::New();
             tempImage->SetDimensions(size[0], size[1], size[2]);
@@ -226,10 +288,12 @@ bool Image::loadFile()
 
             void* vtkPtr = tempImage->GetScalarPointer();
             const void* itkPtr = itkImage->GetBufferPointer();
-            size_t numBytes = size[0] * size[1] * size[2] * sizeof(short);
+            if (!vtkPtr || !itkPtr) return fail("The DICOM pixel buffer is unavailable.");
             std::memcpy(vtkPtr, itkPtr, numBytes);
 
-        } catch (...) { return false; }
+        } catch (const itk::ExceptionObject&) {
+            return fail("The DICOM series could not be read. Check that its files are complete.");
+        }
     }
     else
     {
@@ -257,16 +321,19 @@ bool Image::loadFile()
         }
     }
 
-    if (!tempImage || tempImage->GetNumberOfPoints() == 0) return false;
-
-    // --- Debug output (verify values were read) ---
-    double range[2];
-    tempImage->GetScalarRange(range);
+    if (!tempImage || tempImage->GetNumberOfPoints() == 0 ||
+        !tempImage->GetScalarPointer() || tempImage->GetNumberOfScalarComponents() != 1)
+        return fail("The file is not a readable scalar medical image.");
 
     // --- 2. Coordinate normalization logic (Slicer RAS consistency) ---
     tempImage->GetOrigin(m_origin);
     tempImage->GetSpacing(m_spacing);
     tempImage->GetDimensions(m_dimensions);
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!std::isfinite(m_origin[axis]) || !std::isfinite(m_spacing[axis]) || m_spacing[axis] <= 0.0) {
+            return fail("The image origin or voxel spacing is invalid.");
+        }
+    }
 
 
     if (m_orientation == "RAS")
@@ -427,29 +494,23 @@ void Image::createActors(vtkSmartPointer<vtkLookupTable> lut2d,
     }
 }
 
-void Image::adjustActors(double current_center[3])
+std::bitset<3> Image::adjustActors(const double current_center[3])
 {
-    for (size_t i = 0; i < m_reslices.size(); ++i)
-    {
-        if (m_reslices[i])
-        {
-            vtkMatrix4x4* matrix = m_reslices[i]->GetResliceAxes();
-            if (matrix)
-            {
-                vtkSmartPointer<vtkMatrix4x4> newMatrix = vtkSmartPointer<vtkMatrix4x4>::New();
-                newMatrix->DeepCopy(matrix);
+    std::bitset<3> changed;
+    for (size_t i = 0; i < m_reslices.size() && i < changed.size(); ++i) {
+        auto& reslice = m_reslices[i];
+        vtkMatrix4x4* matrix = reslice ? reslice->GetResliceAxes() : nullptr;
+        // Axial, coronal, and sagittal slices move along Z, Y, and X, respectively.
+        const int axis = (2 - i) % 3;
+        if (!matrix || matrix->GetElement(axis, 3) == current_center[axis]) continue;
 
-                // Only update the component perpendicular to the slicing plane.
-                // Axial (i=0): update Z (axisIndex=2)
-                // Coronal (i=1): update Y (axisIndex=1)
-                // Sagittal (i=2): update X (axisIndex=0)
-                int axisIndex = (2 - i) % 3;
-                newMatrix->SetElement(axisIndex, 3, current_center[axisIndex]);
-
-                m_reslices[i]->SetResliceAxes(newMatrix);
-            }
-        }
+        auto newMatrix = vtkSmartPointer<vtkMatrix4x4>::New();
+        newMatrix->DeepCopy(matrix);
+        newMatrix->SetElement(axis, 3, current_center[axis]);
+        reslice->SetResliceAxes(newMatrix);
+        changed.set(i);
     }
+    return changed;
 }
 
 void Image::getOrthogonalMatrix(int direction, vtkMatrix4x4* matrix)

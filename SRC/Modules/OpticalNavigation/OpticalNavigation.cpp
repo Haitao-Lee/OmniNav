@@ -17,6 +17,7 @@
 #include <QApplication> 
 #include <Eigen/Geometry>
 #include <cmath>
+#include <stdexcept>
 #include <math.h>
 
 namespace {
@@ -47,7 +48,6 @@ namespace {
 OpticalNavigation::OpticalNavigation(QWidget* parent) : BaseModule(parent)
 {
     ui.setupUi(this);
-    qRegisterMetaType<TrackedTool>("TrackedTool");
     qRegisterMetaType<TrackedTool>("TrackedTool");
     qRegisterMetaType<QVector<TrackedTool>>("QVector<TrackedTool>");
     loadConfig();
@@ -353,13 +353,23 @@ void OpticalNavigation::onSamplingPointBtnClicked()
     m_ProbeName = ui.probe_sp_cbb->currentText();
     m_inputPointSetName = ui.input_sp_cbb->currentText();
     m_outputPointSetName = ui.output_sp_cbb->currentText();
+    if (m_inputPointSetName == m_outputPointSetName) {
+        QMessageBox::warning(this, "Sampling", "Choose separate input and output point sets.");
+        return;
+    }
 
     std::vector<Landmark*> landmarks;
     emit reqGetLandmarks(landmarks, m_inputPointSetName);
     emit reqLandmarksColorUpdate();
     
-    if (landmarks.empty()) {
-        QMessageBox::warning(this, "Error", "Input point set is empty or not found!");
+    if (landmarks.size() < 3) {
+        QMessageBox::warning(this, "Sampling", "Rigid registration requires at least three reference points.");
+        return;
+    }
+    std::vector<Landmark*> captured;
+    emit reqGetLandmarks(captured, m_outputPointSetName);
+    if (captured.size() >= landmarks.size()) {
+        QMessageBox::warning(this, "Sampling", "The output point set already has enough points.");
         return;
     }
     m_targetPointCount = landmarks.size(); 
@@ -623,25 +633,25 @@ void OpticalNavigation::processSamplingData(const TrackedTool& data, Tool* probe
                 std::vector<Landmark*> targetLandmarks;
                 emit reqGetLandmarks(targetLandmarks, m_inputPointSetName);
 
-                try {
-                    Eigen::Matrix4d resultMat = calculateRegistrationFromLandmarks(sourceLandmarks, targetLandmarks);
-                    qDebug() << "Calculation done. Translation:" << resultMat(0,3) << resultMat(1,3) << resultMat(2,3);
-                    emit setToolRegisTransform(m_ProbeName, resultMat);
-                } catch (const std::exception& e) {
-                    qDebug() << "Registration Exception:" << e.what();
-                    QMessageBox::critical(this, "Error", QString("Registration failed: %1").arg(e.what()));
-                } catch (...) {
-                    qDebug() << "Unknown crash occurred in registration!";
-                }
-
                 m_waitingForExit = true;
                 m_stabilityBuffer.clear();
 
-                std::vector<Landmark*> currentLandmarks;
-                emit reqGetLandmarks(currentLandmarks, m_outputPointSetName);
-                if (currentLandmarks.size() >= m_targetPointCount) {
-                    QMessageBox::information(this, "Finished", "Sampling completed!");
+                if (sourceLandmarks.size() >= m_targetPointCount) {
+                    const auto probeName = m_ProbeName;
                     stopSamplingLogic();
+                    try {
+                        double rms = 0.0;
+                        const auto resultMat = calculateRegistrationFromLandmarks(
+                            sourceLandmarks, targetLandmarks, &rms);
+                        const auto choice = QMessageBox::question(
+                            this, "Sampling completed",
+                            QString("Points are paired in capture order. Fit RMS error: %1 (input units). Apply the registration?")
+                                .arg(rms, 0, 'f', 3),
+                            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                        if (choice == QMessageBox::Yes) emit setToolRegisTransform(probeName, resultMat);
+                    } catch (const std::exception& e) {
+                        QMessageBox::critical(this, "Registration failed", QString::fromUtf8(e.what()));
+                    }
                 }
             }
         }
@@ -661,6 +671,10 @@ void OpticalNavigation::onRegistration()
     QString sourceName = ui.source_regis_cbb->currentText();
     QString targetName = ui.target_regis_cbb->currentText();
     QString outputName = ui.output_regis_cbb->currentText();
+    if (sourceName == targetName) {
+        QMessageBox::warning(this, "Registration", "Choose two different point sets.");
+        return;
+    }
 
     std::vector<Landmark*> sourceLandmarks;
     emit reqGetLandmarks(sourceLandmarks, sourceName);
@@ -668,17 +682,14 @@ void OpticalNavigation::onRegistration()
     emit reqGetLandmarks(targetLandmarks, targetName);
 
     try {
-        Eigen::Matrix4d resultMat = calculateRegistrationFromLandmarks(sourceLandmarks, targetLandmarks);
-        qDebug() << "Calculation done. Translation:" << resultMat(0,3) << resultMat(1,3) << resultMat(2,3);
-        emit reqUpdateTransform(outputName, resultMat);
-        
-        size_t validCount = std::min(sourceLandmarks.size(), targetLandmarks.size());
-        QString successMsg;
-        if (validCount == 1) successMsg = "Success: Point-to-Point Translation applied (1 point).";
-        else if (validCount == 2) successMsg = "Success: Line Alignment (Translation + Rotation) applied (2 points).";
-        else successMsg = QString("Success: Full Rigid Body Registration applied (%1 points).").arg(validCount);
-
-        QMessageBox::information(this, "Registration Finished", successMsg);
+        double rms = 0.0;
+        const auto resultMat = calculateRegistrationFromLandmarks(sourceLandmarks, targetLandmarks, &rms);
+        const auto choice = QMessageBox::question(
+            this, "Review registration",
+            QString("%1 point pairs in table order. Fit RMS error: %2 (input units). Apply this transform?")
+                .arg(sourceLandmarks.size()).arg(rms, 0, 'f', 3),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (choice == QMessageBox::Yes) emit reqUpdateTransform(outputName, resultMat);
 
     } catch (const std::exception& e) {
         qDebug() << "Registration Exception:" << e.what();
@@ -689,12 +700,13 @@ void OpticalNavigation::onRegistration()
     }
 }
 
-Eigen::Matrix4d OpticalNavigation::calculateRegistrationFromLandmarks(const std::vector<Landmark*>& sourceList, const std::vector<Landmark*>& targetList)
+Eigen::Matrix4d OpticalNavigation::calculateRegistrationFromLandmarks(
+    const std::vector<Landmark*>& sourceList, const std::vector<Landmark*>& targetList, double* rmsError)
 {
-    size_t validCount = std::min(sourceList.size(), targetList.size());
-    qDebug() << "Calculating Registration. Source:" << sourceList.size() << " Target:" << targetList.size() << " -> Valid Count:" << validCount;
-
-    if (validCount < 1) throw std::runtime_error("No common points found (Count is 0).");
+    if (sourceList.size() != targetList.size() || sourceList.size() < 3) {
+        throw std::invalid_argument("Select equally sized point sets with at least three points.");
+    }
+    const size_t validCount = sourceList.size();
 
     auto landmarksToEigen = [](const std::vector<Landmark*>& landmarks, size_t maxCount) -> Eigen::MatrixXd {
         Eigen::MatrixXd mat(maxCount, 3);
@@ -711,8 +723,14 @@ Eigen::Matrix4d OpticalNavigation::calculateRegistrationFromLandmarks(const std:
     Eigen::MatrixXd sourceMat = landmarksToEigen(sourceList, validCount);
     Eigen::MatrixXd targetMat = landmarksToEigen(targetList, validCount);
 
-    if (sourceMat.rows() == 0 || targetMat.rows() == 0) throw std::runtime_error("Matrix conversion resulted in empty data.");
-    return GeometryUtils::computeRegistration(sourceMat, targetMat);
+    const auto transform = GeometryUtils::computeRegistration(sourceMat, targetMat);
+    const Eigen::MatrixXd transformed =
+        (sourceMat * transform.topLeftCorner<3, 3>().transpose()).rowwise() +
+        transform.topRightCorner<3, 1>().transpose();
+    const double rms = std::sqrt((transformed - targetMat).squaredNorm() / validCount);
+    if (!std::isfinite(rms)) throw std::runtime_error("The fit error could not be calculated.");
+    if (rmsError) *rmsError = rms;
+    return transform;
 }
 
 Eigen::Matrix4d OpticalNavigation::computeAverageMatrix(const std::vector<Eigen::Matrix4d>& matrices)

@@ -1,4 +1,9 @@
 ﻿#include "Base.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <utility>
+
 #include <Eigen/Dense>
 #include <QCloseEvent>
 #include <QMessageBox>
@@ -11,7 +16,50 @@
 #include <QFile>
 #include <vtkProperty.h>
 #include <vtkMapper.h>
-#include <QElapsedTimer>
+#include <vtkMath.h>
+
+namespace {
+constexpr int kRenderIntervalMs = 1000 / 60;
+std::array<double, 3> readColor(const QJsonValue& value, std::array<double, 3> fallback)
+{
+    const auto channels = value.toArray();
+    if (channels.size() != 3) return fallback;
+    for (int i = 0; i < 3; ++i) {
+        fallback[i] = std::clamp(channels[i].toDouble(fallback[i]), 0.0, 1.0);
+    }
+    return fallback;
+}
+// Match vtkRenderer::ResetCamera's parallel-vector check.
+constexpr double kMaxViewUpAlignment = 0.999;
+
+void ensureValidViewUp(vtkCamera* camera, const double* requested = nullptr)
+{
+    const double* up = requested ? requested : camera->GetViewUp();
+    const double* normal = camera->GetViewPlaneNormal();
+    const double length = vtkMath::Norm(up);
+    if (std::isfinite(length) && length > 0.0) {
+        if (std::abs(vtkMath::Dot(up, normal) / length) <= kMaxViewUpAlignment) {
+            if (requested) camera->SetViewUp(up[0], up[1], up[2]);
+            return;
+        }
+
+        // Preserve VTK's previous fallback orientation when it is valid.
+        const double rotated[] = {-up[2], up[0], up[1]};
+        if (std::abs(vtkMath::Dot(rotated, normal) / length) <= kMaxViewUpAlignment) {
+            camera->SetViewUp(rotated[0], rotated[1], rotated[2]);
+            return;
+        }
+    }
+
+    int axis = 0;
+    for (int i = 1; i < 3; ++i) {
+        if (std::abs(normal[i]) < std::abs(normal[axis])) axis = i;
+    }
+    camera->SetViewUp(axis == 0 ? 1.0 : 0.0,
+                      axis == 1 ? 1.0 : 0.0,
+                      axis == 2 ? 1.0 : 0.0);
+}
+}
 
 Base::Base(QWidget *parent)
     : QMainWindow(parent)
@@ -62,18 +110,15 @@ void Base::init()
 void Base::initRenderTimer()
 {
     m_renderTimer = new QTimer(this);
-
-    m_renderTimer->setInterval(1000/60); 
+    m_renderTimer->setTimerType(Qt::PreciseTimer);
     m_renderTimer->setSingleShot(true);
-    // Run the actual render on timer timeout.
     connect(m_renderTimer, &QTimer::timeout, this, &Base::doThrottledRender);
-    // Start the timer and keep polling (single-shot would work, but polling is simpler).
-    m_renderTimer->start();
+    scheduleRender();
 }
 
 void Base::loadConfig()
 {
-    QString path = QCoreApplication::applicationDirPath() + "/base_config.json";
+    QString path = QCoreApplication::applicationDirPath() + "/Base_config.json";
     QFile file(path);
 
     if (file.open(QIODevice::ReadOnly)) {
@@ -82,6 +127,8 @@ void Base::loadConfig()
         
         if (doc.isObject()) {
             m_config = doc.object();
+        } else {
+            qWarning() << "Invalid display config; using defaults:" << path;
         }
         file.close();
     } else {
@@ -197,20 +244,6 @@ void Base::initVTKviews()
     m_uiDisplays[3]->getLabel()->setStyleSheet("color: green; background-color: transparent;");
     m_uiDisplays[3]->getLabel()->setText("Sagittal");
 
-    // --- Apply Configuration (Colors) ---
-    if (m_config.contains("display")) {
-        QJsonArray colorArr = m_config["display"].toObject()["colors"].toObject()["top_3d_color"].toArray();
-
-        if (colorArr.size() >= 3) {
-            int r = static_cast<int>(colorArr.at(0).toDouble(0.0) * 255);
-            int g = static_cast<int>(colorArr.at(1).toDouble(0.0) * 255);
-            int b = static_cast<int>(colorArr.at(2).toDouble(0.0) * 255);
-
-            // TODO: Apply this style to a specific button if needed
-            QString style = QString("background-color: rgb(%1, %2, %3);").arg(r).arg(g).arg(b);
-            // ui.color3D_btn_top->setStyleSheet(style);
-        }
-    }
     for(int i = 0; i < m_vtkRenderWindows.size(); ++i)
     {
         if (m_vtkRenderWindows[i]) {
@@ -232,16 +265,12 @@ void Base::initVTKProperty()
     QJsonObject displayObj = m_config["display"].toObject();
     QJsonObject colorsObj = displayObj["colors"].toObject();
 
-    QJsonArray botArr = colorsObj["bottom_3d_color"].toArray();
-    double bot_color[3] = { botArr[0].toDouble(), botArr[1].toDouble(), botArr[2].toDouble() };
-
-    QJsonArray topArr = colorsObj["top_3d_color"].toArray();
-    double top_color[3] = { topArr[0].toDouble(), topArr[1].toDouble(), topArr[2].toDouble() };
+    auto bot_color = readColor(colorsObj["bottom_3d_color"], {1.0, 1.0, 1.0});
+    auto top_color = readColor(colorsObj["top_3d_color"], {0.3019, 0.3019, 0.4509});
 
     double box_color[3] = { top_color[0] * 255.0, top_color[1] * 255.0, top_color[2] * 255.0 };
 
-    QJsonArray init2DArr = colorsObj["initial_2d_color"].toArray();
-    double initial_2Dcolor[3] = { init2DArr[0].toDouble(), init2DArr[1].toDouble(), init2DArr[2].toDouble() };
+    auto initial_2Dcolor = readColor(colorsObj["initial_2d_color"], {0.0, 0.0, 0.0});
 
     m_lineCenter[0] = 0.0;
     m_lineCenter[1] = 0.0;
@@ -332,8 +361,8 @@ void Base::initVTKProperty()
                                 .arg((int)box_color[0]).arg((int)box_color[1]).arg((int)box_color[2]);
             m_uiDisplays[i]->getUi().box->setStyleSheet(styleSheet);
 
-            m_renderers[i]->SetBackground(bot_color);
-            m_renderers[i]->SetBackground2(top_color);
+            m_renderers[i]->SetBackground(bot_color.data());
+            m_renderers[i]->SetBackground2(top_color.data());
             m_renderers[i]->GradientBackgroundOn();
             // m_renderers[i]->SetUseDepthPeeling(1);
             // m_renderers[i]->SetMaximumNumberOfPeels(4);
@@ -360,7 +389,7 @@ void Base::initVTKProperty()
         else
         {
             m_styles.append(vtkSmartPointer<vtkInteractorStyleImage>::New());
-            m_renderers[i]->SetBackground(initial_2Dcolor);
+            m_renderers[i]->SetBackground(initial_2Dcolor.data());
             
             m_irens[i]->SetInteractorStyle(m_styles[i]);
             m_irens[i]->SetRenderWindow(m_vtkRenderWindows[i]);
@@ -638,13 +667,7 @@ void Base::onResetCammera0()
 
     resetCamera(m_renderers[0], 1, viewUp);
 
-    if (m_vtkRenderWindows.size() > 0 && m_vtkRenderWindows[0]) {
-        m_vtkRenderWindows[0]->Render();
-    }
-    
-    if (m_uiDisplays.size() > 0) {
-        m_uiDisplays[0]->getUi().view->update();
-    }
+    requestRender({AXIAL});
 }
 
 void Base::onResetCammera1()
@@ -678,13 +701,7 @@ void Base::onResetCammera1()
 
     resetCamera(m_renderers[1], 0, useViewUp ? viewUp : nullptr);
 
-    if (m_vtkRenderWindows.size() > 1 && m_vtkRenderWindows[1]) {
-        m_vtkRenderWindows[1]->Render();
-    }
-    
-    if (m_uiDisplays.size() > 1) {
-        m_uiDisplays[1]->getUi().view->update();
-    }
+    requestRender({VIEW3D});
 }
 
 void Base::onResetCammera2()
@@ -713,13 +730,7 @@ void Base::onResetCammera2()
 
     resetCamera(m_renderers[2], 1, viewUp);
 
-    if (m_vtkRenderWindows.size() > 2 && m_vtkRenderWindows[2]) {
-        m_vtkRenderWindows[2]->Render();
-    }
-    
-    if (m_uiDisplays.size() > 2) {
-        m_uiDisplays[2]->getUi().view->update();
-    }
+    requestRender({CORNAL});
 }
 
 void Base::onResetCammera3()
@@ -748,13 +759,7 @@ void Base::onResetCammera3()
 
     resetCamera(m_renderers[3], 1, viewUp);
 
-    if (m_vtkRenderWindows.size() > 3 && m_vtkRenderWindows[3]) {
-        m_vtkRenderWindows[3]->Render();
-    }
-    
-    if (m_uiDisplays.size() > 3) {
-        m_uiDisplays[3]->getUi().view->update();
-    }
+    requestRender({SAGITA});
 }
 
 
@@ -799,6 +804,7 @@ void Base::onZoomView0()
 
         layout->addWidget(ui.view_box0);
         ui.view_box0->show();
+        requestRender({AXIAL});
 
         if(m_uiDisplays[0]->getUi().zoom_btn) 
             m_uiDisplays[0]->getUi().zoom_btn->setStyleSheet("image: url(:/Display/zoom_in.png);");
@@ -835,6 +841,7 @@ void Base::onZoomView1()
 
         layout->addWidget(ui.view_box1);
         ui.view_box1->show();
+        requestRender({VIEW3D});
 
         if(m_uiDisplays[1]->getUi().zoom_btn) 
             m_uiDisplays[1]->getUi().zoom_btn->setStyleSheet("image: url(:/Display/zoom_in.png);");
@@ -871,6 +878,7 @@ void Base::onZoomView2()
 
         layout->addWidget(ui.view_box2);
         ui.view_box2->show();
+        requestRender({CORNAL});
 
         if(m_uiDisplays[2]->getUi().zoom_btn) 
             m_uiDisplays[2]->getUi().zoom_btn->setStyleSheet("image: url(:/Display/zoom_in.png);");
@@ -907,6 +915,7 @@ void Base::onZoomView3()
 
         layout->addWidget(ui.view_box3);
         ui.view_box3->show();
+        requestRender({SAGITA});
 
         if(m_uiDisplays[3]->getUi().zoom_btn) 
             m_uiDisplays[3]->getUi().zoom_btn->setStyleSheet("image: url(:/Display/zoom_in.png);");
@@ -925,33 +934,42 @@ void Base::onZoomView3()
 
 void Base::updateView(int view_num)
 {
-    if (m_cross_line_sign % 3 == 0)
-    {
-        setNextRenderTargets({view_num});
+    if (view_num == VIEW3D || m_cross_line_sign == 0) {
+        requestRender({view_num});
+    } else if (m_cross_line_sign == 1) {
+        requestRender({AXIAL, CORNAL, SAGITA});
+    } else {
+        updateViews();
     }
-
-    else if (m_cross_line_sign % 3 == 1)
-    {
-        if (view_num != 1)
-            setNextRenderTargets({0,2,3});
-    }
-    else if (m_cross_line_sign % 3 == 2)
-    {
-        if (view_num != 1)
-            setNextRenderTargets({0,1,2,3});
-    }
-    updateViews(); 
 }
 
 
 void Base::updateViews()
 {
-    m_renderPending = true;
+    requestRender({AXIAL, VIEW3D, CORNAL, SAGITA});
+}
 
-    // Prevent blocking.
-    if (m_renderTimer && !m_renderTimer->isActive()) {
-        m_renderTimer->start();
+void Base::requestRender(std::initializer_list<int> views)
+{
+    for (int id : views) {
+        if (id >= 0 && id < ALLWIN) {
+            m_pendingRenderViews.set(id);
+        }
     }
+    scheduleRender();
+}
+
+void Base::scheduleRender()
+{
+    if (!m_renderTimer || m_renderTimer->isActive() || m_rendering ||
+        !isVisible() || isMinimized() || m_pendingRenderViews.none()) {
+        return;
+    }
+    // Only wait for the remainder of the frame budget, not another full interval.
+    const qint64 wait = m_lastRenderStart.isValid()
+        ? std::max<qint64>(0, kRenderIntervalMs - m_lastRenderStart.elapsed())
+        : 0;
+    m_renderTimer->start(static_cast<int>(wait));
 }
 
 
@@ -1023,12 +1041,19 @@ void Base::onCrossLinesUpdate()
 }
 
 
-void Base::resetCamera(vtkRenderer* renderer, int parallelProjection, double* viewUp)
+void Base::resetCameraToBounds(vtkRenderer* renderer)
+{
+    if (!renderer) return;
+    ensureValidViewUp(renderer->GetActiveCamera());
+    renderer->ResetCamera();
+}
+
+void Base::resetCamera(vtkRenderer* renderer, int parallelProjection, const double* viewUp)
 {
     if (!renderer) return;
 
     renderer->GetActiveCamera()->SetParallelProjection(parallelProjection);
-    renderer->ResetCamera();
+    resetCameraToBounds(renderer);
 
     double zoom = 1.0;
 
@@ -1047,30 +1072,44 @@ void Base::resetCamera(vtkRenderer* renderer, int parallelProjection, double* vi
     renderer->GetActiveCamera()->Zoom(zoom);
 
     if (viewUp) {
-        renderer->GetActiveCamera()->SetViewUp(viewUp);
+        ensureValidViewUp(renderer->GetActiveCamera(), viewUp);
     }
 }
 
 void Base::doThrottledRender()
 {
-    if (m_renderPending)
-    {
-        QElapsedTimer timer;
-        timer.start();
-        for (int viewId : m_renderViewIds) 
-        {
-            if (viewId >= 0 && viewId < m_vtkRenderWindows.size())
-            {
-                auto rw = m_vtkRenderWindows[viewId];
-                if (rw) rw->Render();
-            }
+    if (!isVisible() || isMinimized() || m_rendering || m_pendingRenderViews.none()) return;
+
+    // Requests from render callbacks belong to the next batch.
+    const auto views = std::exchange(m_pendingRenderViews, {});
+    m_rendering = true;
+    bool started = false;
+    for (int id : {AXIAL, CORNAL, SAGITA, VIEW3D}) {
+        if (!views.test(id) || id >= m_vtkRenderWindows.size() ||
+            !m_vtkRenderWindows[id] || !m_uiDisplays[id]->getUi().view->isVisible()) {
+            continue;
         }
-        // qDebug() << "Render Time Cost:" << timer.elapsed() << "ms";
-        m_renderPending = false;
+        if (!started) {
+            m_lastRenderStart.start();
+            started = true;
+        }
+        m_vtkRenderWindows[id]->Render();
     }
-    setNextRenderTargets({0, 1, 2, 3});
+    m_rendering = false;
+    scheduleRender();
 }
 
+void Base::showEvent(QShowEvent* event)
+{
+    QMainWindow::showEvent(event);
+    updateViews();
+}
+
+void Base::changeEvent(QEvent* event)
+{
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange && !isMinimized()) updateViews();
+}
 
 void Base::setInteractiveRendering(bool enable)
 {

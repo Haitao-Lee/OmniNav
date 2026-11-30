@@ -2,6 +2,7 @@
 #define SOPHIAR_DATASTREAM_HPP
 
 #include <QDataStream>
+#include <QDeadlineTimer>
 
 #include <spdlog/spdlog.h>
 
@@ -14,11 +15,13 @@ public:
 
     int readRawData(char *s, int len) {
         auto device = QDataStream::device();
+        if (!device || len < 0) return -1;
+        QDeadlineTimer deadline(5000);
         int cur = 0, ret;
         while (cur != len) {
-            if (device->bytesAvailable() <= 0) {
-                device->waitForReadyRead(-1); // TODO: In the default QIODevice implementation, this always returns -1; consider deprecating this class.
-            }
+            if (device->bytesAvailable() <= 0 &&
+                (deadline.hasExpired() ||
+                 !device->waitForReadyRead(static_cast<int>(deadline.remainingTime())))) return -1;
             ret = QDataStream::readRawData(s + cur, len - cur);
             if (ret <= 0) [[unlikely]] {
                 SPDLOG_WARN("Failed to read data from data stream: {}", qPrintable(device->errorString()));
@@ -31,11 +34,13 @@ public:
 
     int writeRawData(const char *s, int len) {
         auto device = QDataStream::device();
+        if (!device || len < 0) return -1;
+        QDeadlineTimer deadline(5000);
         int cur = 0, ret;
         while (cur != len) {
-            if (device->bytesToWrite() > 0) {
-                device->waitForBytesWritten(-1);
-            }
+            if (device->bytesToWrite() > 0 &&
+                (deadline.hasExpired() ||
+                 !device->waitForBytesWritten(static_cast<int>(deadline.remainingTime())))) return -1;
             ret = QDataStream::writeRawData(s + cur, len - cur);
             if (ret <= 0) [[unlikely]] {
                 SPDLOG_WARN("Failed to write data to data stream: {}", qPrintable(device->errorString()));

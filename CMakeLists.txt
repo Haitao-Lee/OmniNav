@@ -1,11 +1,15 @@
 ﻿cmake_minimum_required(VERSION 3.28)
 
-cmake_policy(SET CMP0167 NEW)
+if(POLICY CMP0167)
+    cmake_policy(SET CMP0167 NEW)
+endif()
 
 # Set the vcpkg toolchain.
 set(CMAKE_TOOLCHAIN_FILE "../../vcpkg/scripts/buildsystems/vcpkg.cmake" CACHE STRING "")
 
 project(OmniNav VERSION 0.1.0 LANGUAGES CXX)
+
+option(OMNINAV_BUILD_RENDER_BENCHMARK "Build the hardware-free render benchmark" OFF)
 
 add_definitions(-DWIN32_LEAN_AND_MEAN)
 add_definitions(-DNOMINMAX)
@@ -94,12 +98,20 @@ configure_file(
     "${CMAKE_CURRENT_BINARY_DIR}/ndicapiExport.h"
 )
 
-file(GLOB_RECURSE UI_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/SRC/*.ui")
-file(GLOB_RECURSE ALL_RESOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/SRC/*.qrc")
+file(GLOB_RECURSE UI_FILES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Base/*.ui"
+    "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Modules/*.ui")
+file(GLOB_RECURSE ALL_RESOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Base/*.qrc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Modules/*.qrc")
 
 # Collect all sources (recursive or grouped).
 file(GLOB SRC_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/SRC/*.cpp")
 file(GLOB HEAD_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/SRC/*.h")
+if(OMNINAV_BUILD_RENDER_BENCHMARK)
+    list(REMOVE_ITEM SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/SRC/main.cpp")
+    list(APPEND SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/RenderPerformance.cpp")
+endif()
 
 # Collect sources for each submodule. 
 file(GLOB BASE_SRC CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Base/*.cpp")
@@ -160,6 +172,21 @@ add_executable(${PROJECT_NAME}
     ${UTIL_HDR} ${UTIL_SRC}
     ${UI_FILES} ${ALL_RESOURCES}
 )
+
+if(OMNINAV_BUILD_RENDER_BENCHMARK)
+    set_target_properties(${PROJECT_NAME} PROPERTIES
+        OUTPUT_NAME OmniNavRenderBenchmark
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/render-benchmark"
+    )
+    enable_testing()
+    add_test(NAME OmniNav.OfflineAudit COMMAND $<TARGET_FILE:${PROJECT_NAME}>
+        --verify --verify-next --verify-camera --verify-transport --verify-ownership
+        --verify-geometry)
+    set_tests_properties(OmniNav.OfflineAudit PROPERTIES
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
+        TIMEOUT 90
+    )
+endif()
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     ndicapi_EXPORTS
@@ -231,15 +258,20 @@ set(CONFIG_FILES
     "Modules/BaseModule/config.json:BaseModule_config.json"
     "Base/config.json:Base_config.json"
     "config.json:OmniNav_config.json"
+    "NewUrAPI/URScript.script:URScript.script"
 )
 
 foreach(FILE_MAP ${CONFIG_FILES})
     string(REPLACE ":" ";" MAP_LIST ${FILE_MAP})
     list(GET MAP_LIST 0 SRC_REL_PATH)
     list(GET MAP_LIST 1 DST_NAME)
+    set(SRC_PATH "${CMAKE_CURRENT_SOURCE_DIR}/SRC/${SRC_REL_PATH}")
+    if(OMNINAV_BUILD_RENDER_BENCHMARK AND DST_NAME STREQUAL "OmniNav_config.json")
+        set(SRC_PATH "${CMAKE_CURRENT_SOURCE_DIR}/tests/RenderPerformanceConfig.json")
+    endif()
     add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/SRC/${SRC_REL_PATH}"
+            "${SRC_PATH}"
             "$<TARGET_FILE_DIR:${PROJECT_NAME}>/${DST_NAME}"
     )
 endforeach()

@@ -30,8 +30,7 @@ void RobotWorker::connectRobot(const QString& ip) {
     m_robotIp = ip; 
     emit logMessage("Worker: Connecting to Robot at " + ip);
     m_urRobot = new URController(ip);
-    if(m_urRobot->Init()) { 
-        m_urRobot->StartSendingStatus();
+    if (m_urRobot->Init() && m_urRobot->StartSendingStatus()) {
         m_isRobotConnected = true;
         emit robotConnStatus(true);
         emit logMessage("Worker: UR Connected");
@@ -47,14 +46,57 @@ void RobotWorker::connectStepper(const QString& portName) {
     int serialNumbers[16];
     int count = UsbDevice_Scan(serialNumbers);
     m_stepperSN = -1;
-    
-    // Auto-scan logic simplified
-    if(count > 0) m_stepperSN = serialNumbers[0];
-    else { emit stepperConnStatus(false); return; }
 
-    IO_InitPin(m_stepperSN, 1, 1, 0);
-    IO_InitPin(m_stepperSN, 2, 1, 0);
-    PWM_Init(m_stepperSN, 0, 2, 45000, 22500, 0, 0);
+    if (count <= 0) {
+        emit logMessage("Worker: No stepper controller found.");
+        emit stepperConnStatus(false);
+        return;
+    }
+    if (count > static_cast<int>(sizeof(serialNumbers) / sizeof(serialNumbers[0]))) {
+        emit logMessage("Worker: Invalid stepper device count.");
+        emit stepperConnStatus(false);
+        return;
+    }
+
+    const QString requestedSerial = portName.trimmed();
+    if (requestedSerial.isEmpty()) {
+        if (count != 1) {
+            emit logMessage("Worker: Multiple stepper controllers found. Select an explicit serial.");
+            emit stepperConnStatus(false);
+            return;
+        }
+        m_stepperSN = serialNumbers[0];
+    } else {
+        bool ok = false;
+        const int expectedSerial = requestedSerial.toInt(&ok);
+        if (!ok) {
+            emit logMessage("Worker: Invalid stepper serial: " + requestedSerial);
+            emit stepperConnStatus(false);
+            return;
+        }
+
+        for (int i = 0; i < count; ++i) {
+            if (serialNumbers[i] == expectedSerial) {
+                m_stepperSN = serialNumbers[i];
+                break;
+            }
+        }
+
+        if (m_stepperSN < 0) {
+            emit logMessage(QString("Worker: Stepper serial %1 was not found.").arg(expectedSerial));
+            emit stepperConnStatus(false);
+            return;
+        }
+    }
+
+    if (IO_InitPin(m_stepperSN, 1, 1, 0) != 0 ||
+        IO_InitPin(m_stepperSN, 2, 1, 0) != 0 ||
+        PWM_Init(m_stepperSN, 0, 2, 45000, 22500, 0, 0) != 0) {
+        m_stepperSN = -1;
+        emit stepperConnStatus(false);
+        emit logMessage("Worker: Stepper controller initialization failed.");
+        return;
+    }
     
     m_isStepperConnected = true;
     emit stepperConnStatus(true);

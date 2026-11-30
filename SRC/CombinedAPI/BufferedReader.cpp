@@ -34,7 +34,10 @@
 //
 //----------------------------------------------------------------------------
 #include <iomanip>
+#include <algorithm>
+#include <chrono>
 #include <sstream>
+#include <stdexcept>
 
 #include "BufferedReader.h"
 
@@ -59,49 +62,74 @@ std::string BufferedReader::toString() const
 
 std::string BufferedReader::getData(size_t start, size_t length) const
 {
-	std::string retVal = "";
-	if ((start + length) <= buffer_.size())
-	{
-		for (size_t i = start; i < (start + length); i++)
-		{
-			retVal += (char) buffer_[i];
-		}
-	}
-	return retVal;
+	if (start > buffer_.size() || length > buffer_.size() - start || length == 0)
+		return {};
+	return std::string(reinterpret_cast<const char*>(buffer_.data() + start), length);
 }
 
-void BufferedReader::readBytes(int numBytes)
+bool BufferedReader::readBytes(int numBytes)
 {
-	byte_t buffer = 0x00;
-	while (numBytes-- > 0)
+	if (!connection_ || numBytes < 0) return false;
+	const size_t originalSize = buffer_.size();
+	buffer_.resize(originalSize + numBytes);
+	int received = 0;
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (received < numBytes)
 	{
-		connection_->read(&buffer, 1);
-		buffer_.push_back(buffer);
+		if (std::chrono::steady_clock::now() >= deadline) {
+			buffer_.resize(originalSize);
+			return false;
+		}
+		const int count = connection_->read(buffer_.data() + originalSize + received,
+		                                    numBytes - received);
+		if (count <= 0 || count > numBytes - received)
+		{
+			buffer_.resize(originalSize);
+			return false;
+		}
+		received += count;
 	}
+	return true;
+}
+
+void BufferedReader::discardTrailer(size_t length)
+{
+	if (length > buffer_.size() || static_cast<size_t>(currentIndex_) > buffer_.size() - length)
+		throw std::out_of_range("Invalid NDI trailer");
+	buffer_.resize(buffer_.size() - length);
 }
 
 void BufferedReader::skipBytes(int numBytes)
 {
-	if (currentIndex_ + numBytes >= buffer_.size())
-	{
-		// Don't wander off the end of the buffer
-		currentIndex_ = (int)buffer_.size() - 1;
-	}
-	else if (currentIndex_ + numBytes < 0)
-	{
-		// Don't rewind beyond the first element
-		currentIndex_ = 0;
-	}
-	else
-	{
-		// Move the index by the given number of bytes
-		currentIndex_ += numBytes;
-	}
+	const auto next = static_cast<int64_t>(currentIndex_) + numBytes;
+	if (next < 0 || static_cast<size_t>(next) > std::min(limit_, buffer_.size()))
+		throw std::out_of_range("Invalid NDI packet position");
+	currentIndex_ = static_cast<int>(next);
 }
 
 byte_t BufferedReader::get_byte()
 {
-	return buffer_.at(currentIndex_++);
+	if (remaining() == 0) throw std::out_of_range("Incomplete NDI packet");
+	const auto value = buffer_.at(currentIndex_);
+	++currentIndex_;
+	return value;
+}
+
+size_t BufferedReader::remaining() const
+{
+	return std::min(limit_, buffer_.size()) - static_cast<size_t>(currentIndex_);
+}
+
+BufferedReader::ScopedReadLimit::ScopedReadLimit(BufferedReader& reader, size_t length)
+	: reader_(reader), previous_(reader.limit_)
+{
+	if (length > reader.remaining()) throw std::out_of_range("NDI component exceeds packet");
+	reader_.limit_ = static_cast<size_t>(reader.currentIndex_) + length;
+}
+
+BufferedReader::ScopedReadLimit::~ScopedReadLimit()
+{
+	reader_.limit_ = previous_;
 }
 
 uint16_t BufferedReader::get_uint16()
@@ -118,9 +146,9 @@ uint32_t BufferedReader::get_uint32()
 	// The data is little-endian = least significant byte (LSB) in lowest memory address
 	// Therefore, we need to construct the 32 bit integer by shifting and adding the four 8 bit bytes
 	uint32_t retVal = get_byte();
-	retVal += get_byte() << 8;
-	retVal += get_byte() << 16;
-	retVal += get_byte() << 24;
+	retVal |= static_cast<uint32_t>(get_byte()) << 8;
+	retVal |= static_cast<uint32_t>(get_byte()) << 16;
+	retVal |= static_cast<uint32_t>(get_byte()) << 24;
 	return retVal;
 }
 

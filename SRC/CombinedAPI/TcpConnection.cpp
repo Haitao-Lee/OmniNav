@@ -39,11 +39,69 @@
 
 #include "TcpConnection.h"
 
+#ifndef _WIN32
+#include <fcntl.h>
+#endif
+
+namespace {
+#ifdef _WIN32
+constexpr auto kInvalidSocket = INVALID_SOCKET;
+using Socket = SOCKET;
+#else
+constexpr int kInvalidSocket = -1;
+using Socket = int;
+#endif
+
+bool connectWithTimeout(Socket socket, const addrinfo& address)
+{
+#ifdef _WIN32
+	u_long nonBlocking = 1;
+	if (ioctlsocket(socket, FIONBIO, &nonBlocking) != 0) return false;
+#else
+	if (socket >= FD_SETSIZE) return false;
+	const int flags = fcntl(socket, F_GETFL, 0);
+	if (flags < 0 || fcntl(socket, F_SETFL, flags | O_NONBLOCK) < 0) return false;
+#endif
+
+	bool connected = ::connect(socket, address.ai_addr, static_cast<int>(address.ai_addrlen)) == 0;
+	if (!connected) {
+		fd_set writable, failed;
+		FD_ZERO(&writable);
+		FD_ZERO(&failed);
+		FD_SET(socket, &writable);
+		FD_SET(socket, &failed);
+		timeval wait = {2, 0};
+#ifdef _WIN32
+		const int nfds = 0;
+		int errorSize = sizeof(int);
+#else
+		const int nfds = socket + 1;
+		socklen_t errorSize = sizeof(int);
+#endif
+		int error = 0;
+		connected = select(nfds, nullptr, &writable, &failed, &wait) > 0 &&
+		            FD_ISSET(socket, &writable) &&
+		            getsockopt(socket, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &errorSize) == 0 &&
+		            error == 0;
+	}
+
+#ifdef _WIN32
+	nonBlocking = 0;
+	return connected && ioctlsocket(socket, FIONBIO, &nonBlocking) == 0;
+#else
+	return connected && fcntl(socket, F_SETFL, flags) == 0;
+#endif
+}
+}
+
 int TcpConnection::write(const char* buffer, int length) const
 {
-	int result = send(ndiSocket_, buffer, length, 0);
-	//std::cout << "------------socket write: " << (result > 0 ? "succeeded" : "failed") << std::endl;
-	return result;
+	if (!isConnected_) return -1;
+#ifdef MSG_NOSIGNAL
+	return send(ndiSocket_, buffer, length, MSG_NOSIGNAL);
+#else
+	return send(ndiSocket_, buffer, length, 0);
+#endif
 }
 
 int TcpConnection::write(byte_t* buffer, int length) const
@@ -53,12 +111,7 @@ int TcpConnection::write(byte_t* buffer, int length) const
 
 int TcpConnection::read(char* buffer, int length) const
 {
-	int result = recv(ndiSocket_, buffer, length, MSG_WAITALL);
-//	if (result != length )
-//	{
-//		std::cout << "------------failed: asked for " << length<<" read "<< result << std::endl;
-//	}
-	return result;
+	return isConnected_ ? recv(ndiSocket_, buffer, length, 0) : -1;
 }
 
 int TcpConnection::read(byte_t* buffer, int length) const
@@ -73,40 +126,36 @@ bool TcpConnection::connect(const char* hostname)
 
 bool TcpConnection::connect(const char* hostname, const char* port)
 {
-	// Define socket options in the 'addrinfo' block
-	addrinfo addressInfo;
-	memset(&addressInfo, 0, sizeof(addressInfo));
+	disconnect();
+#ifdef _WIN32
+	if (!winsockReady_) return false;
+#endif
+	if (!hostname || !port) return false;
+	addrinfo addressInfo{};
 	addressInfo.ai_family = AF_INET;
 	addressInfo.ai_socktype = SOCK_STREAM;
 	addressInfo.ai_protocol = IPPROTO_TCP;
 
-	// Setup a TCP socket using the given hostname and port
-	addrinfo* aiPointer = NULL;
-	if (getaddrinfo(hostname, port, &addressInfo, &aiPointer) <= 0)
-	{
-		// Attempt to create a socket using the info returned by getaddrinfo()
-		ndiSocket_ = socket(aiPointer->ai_family, aiPointer->ai_socktype, aiPointer->ai_protocol);
-
-		// Technically we should try every addrinfo returned in the linked list before giving up...
-		while (!socketIsValid() && aiPointer->ai_next != 0)
-		{
-			aiPointer = aiPointer->ai_next;
-			ndiSocket_ = socket(aiPointer->ai_family, aiPointer->ai_socktype, aiPointer->ai_protocol);
+	addrinfo* addresses = nullptr;
+	if (getaddrinfo(hostname, port, &addressInfo, &addresses) != 0) return false;
+#ifdef _WIN32
+	const DWORD timeout = 2000;
+#else
+	const timeval timeout = {2, 0};
+#endif
+	const auto* timeoutData = reinterpret_cast<const char*>(&timeout);
+	for (auto* address = addresses; address; address = address->ai_next) {
+		ndiSocket_ = socket(address->ai_family, address->ai_socktype, address->ai_protocol);
+		if (!socketIsValid()) continue;
+		if (setsockopt(ndiSocket_, SOL_SOCKET, SO_RCVTIMEO, timeoutData, sizeof(timeout)) == 0 &&
+		    setsockopt(ndiSocket_, SOL_SOCKET, SO_SNDTIMEO, timeoutData, sizeof(timeout)) == 0 &&
+		    connectWithTimeout(ndiSocket_, *address)) {
+			isConnected_ = true;
+			break;
 		}
-
-		// Attempt to open a connection if the socket is valid
-		if (socketIsValid())
-		{
-			// Retry the connection a few times before giving up
-			int retries = 0;
-			while (!isConnected_ && retries++ <= NUM_CONNECTION_RETRIES)
-			{
-				// Open the socket using the connect method from the global namespace
-				isConnected_ = ::connect(ndiSocket_, aiPointer->ai_addr, (int)aiPointer->ai_addrlen) >= 0;
-			}
-		}
+		disconnect();
 	}
-
+	freeaddrinfo(addresses);
 	return isConnected_;
 }
 
@@ -124,11 +173,15 @@ bool TcpConnection::socketIsValid() const
 
 void TcpConnection::disconnect()
 {
+	if (socketIsValid()) {
 	#ifdef _WIN32
 	closesocket(ndiSocket_);
 	#else
 	close(ndiSocket_);
 	#endif
+	}
+	ndiSocket_ = kInvalidSocket;
+	isConnected_ = false;
 }
 
 void TcpConnection::init()
@@ -136,9 +189,9 @@ void TcpConnection::init()
 	#ifdef _WIN32
 	// Initializes WinSock using the v2 implementation
 	// See: https://msdn.microsoft.com/en-us/library/windows/desktop/ms738545%28v=vs.85%29.aspx
-	WSAStartup(MAKEWORD(2,2), &wsaData_);
+	winsockReady_ = WSAStartup(MAKEWORD(2,2), &wsaData_) == 0;
 	#endif
-	ndiSocket_ = 0;
+	ndiSocket_ = kInvalidSocket;
 	isConnected_ = false;
 }
 
@@ -164,6 +217,6 @@ TcpConnection::~TcpConnection()
 
 	#ifdef _WIN32
 	// An application must call the WSACleanup function for every successful time the WSAStartup function is called.
-	WSACleanup();
+	if (winsockReady_) WSACleanup();
 	#endif
 }

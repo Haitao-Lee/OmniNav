@@ -34,6 +34,7 @@ void NDICombinedWorker::connectDevice(QString ipAddress) {
     emit statusMessage("Initializing System...");
     ret = capi.initialize();
     if (ret < 0) {
+        capi.disconnect();
         emit errorOccurred("System Initialization Failed! Check connection.");
         return;
     }
@@ -50,6 +51,7 @@ void NDICombinedWorker::disconnectDevice() {
     if (m_monitorTimer) m_monitorTimer->stop(); 
 
     stopTracking();
+    capi.disconnect();
 
     if (m_isConnected) {
         m_isConnected = false;
@@ -122,9 +124,25 @@ void NDICombinedWorker::setTools(const QMap<QString, QString>& toolsConfig) {
         std::sprintf(buffer, "%02X", portHandle); 
         std::string portHandleStr(buffer); 
 
-        capi.loadSromToPort(romPath.toStdString().c_str(), portHandle); 
-        capi.portHandleInitialize(portHandleStr);
-        capi.portHandleEnable(portHandleStr);
+        if (!capi.loadSromToPort(romPath.toStdString(), portHandle)) {
+            capi.portHandleFree(portHandleStr);
+            emit errorOccurred("PVWR Failed for " + name + ": " + romPath);
+            continue;
+        }
+
+        int initError = capi.portHandleInitialize(portHandleStr);
+        if (initError != 0) {
+            capi.portHandleFree(portHandleStr);
+            emit errorOccurred("PINIT Failed for " + name + ": " + QString::fromStdString(capi.errorToString(initError)));
+            continue;
+        }
+
+        int enableError = capi.portHandleEnable(portHandleStr);
+        if (enableError != 0) {
+            capi.portHandleFree(portHandleStr);
+            emit errorOccurred("PENA Failed for " + name + ": " + QString::fromStdString(capi.errorToString(enableError)));
+            continue;
+        }
 
         loadedTools.insert(portHandle, name);
         qDebug() << "[CAPI] Loaded" << name << "at Port" << portHandle;

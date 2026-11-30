@@ -337,7 +337,10 @@ void loadTool(const char* toolDefinitionFilePath)
 	onErrorPrintDebugMessage("capi.portHandleRequest()", portHandle);
 
 	// Load the .rom file using the previously obtained port handle
-	capi.loadSromToPort(toolDefinitionFilePath, portHandle);
+	if (!capi.loadSromToPort(toolDefinitionFilePath, portHandle))
+	{
+		std::cout << "Failed to load ROM file: " << toolDefinitionFilePath << std::endl;
+	}
 }
 
 /**

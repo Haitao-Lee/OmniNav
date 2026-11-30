@@ -36,6 +36,7 @@
 
 #include <iomanip>
 #include <sstream>
+#include <stdexcept>
 
 #include "GbfButton1D.h"
 #include "GbfComponent.h"
@@ -45,46 +46,49 @@
 #include "GbfFrame.h"
 #include "GbfSystemAlert.h"
 
-GbfComponent* GbfComponent::buildComponent(BufferedReader& reader)
+std::unique_ptr<GbfComponent> GbfComponent::buildComponent(BufferedReader& reader, int depth)
 {
 	// Read the component header information
-	GbfComponent* component = NULL;
+	std::unique_ptr<GbfComponent> component;
 	uint16_t componentType = reader.get_uint16();
 	uint32_t componentSize = reader.get_uint32();
 	uint16_t itemOption = reader.get_uint16();
 	uint32_t itemCount = reader.get_uint32();
+	if (componentSize < 12)
+		throw std::out_of_range("Invalid NDI component size");
+	BufferedReader::ScopedReadLimit limit(reader, componentSize - 12);
+	if (itemCount > reader.remaining())
+		throw std::out_of_range("Invalid NDI component item count");
 
 	// Read data into the appropriate class based on the componentType
 	if (componentType == GbfComponentType::Frame)
 	{
-		component = new GbfFrame(reader, itemCount);
+		component = std::make_unique<GbfFrame>(reader, itemCount, depth);
 	}
 	else if (componentType == GbfComponentType::Data6D)
 	{
-		component = new GbfData6D(reader, itemCount);
+		component = std::make_unique<GbfData6D>(reader, itemCount);
 	}
 	else if (componentType == GbfComponentType::Data3D)
 	{
-		component = new GbfData3D(reader, itemCount);
+		component = std::make_unique<GbfData3D>(reader, itemCount);
 	}
 	else if (componentType == GbfComponentType::Button1D)
 	{
-		component = new GbfButton1D(reader, itemCount);
+		component = std::make_unique<GbfButton1D>(reader, itemCount);
 	}
 	else if (componentType == GbfComponentType::SystemAlert)
 	{
-		component = new GbfSystemAlert(reader, itemCount);
+		component = std::make_unique<GbfSystemAlert>(reader, itemCount);
 	}
 	else
 	{
 		// TODO: Not implement yet - GbfComponentTypes: Data2D, UV
 
-		// Skip unrecognized items the size minus the 12 byte header we just read
-		reader.skipBytes(componentSize - 12);
-
 		// Keep track of the fact we read something odd...
-		component = new GbfComponent();
+		component = std::make_unique<GbfComponent>();
 	}
+	reader.skipBytes(static_cast<int>(reader.remaining()));
 
 	// Write the header information that we read earlier
 	component->componentType = componentType;

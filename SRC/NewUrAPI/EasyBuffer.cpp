@@ -1,4 +1,5 @@
 #include "EasyBuffer.h"
+#include <limits>
 
 struct EasyBuffer::impl {
     std::unique_ptr<char[]> buffer;
@@ -17,9 +18,6 @@ struct EasyBuffer::impl {
         if (endPos == -1 || endPos > capacity) {
             endPos = capacity;
         }
-        if (startPos < 0) {
-            startPos = 0;
-        }
         if (startPos >= endPos) {
             return {};
         }
@@ -36,15 +34,8 @@ EasyBuffer::EasyBuffer(size_t initSize)
 
 void EasyBuffer::Ensure(size_t size) {
     if (size <= pImpl->capacity) return;
-#ifdef __GNUG__
-    if (__builtin_clz(size) >= 2) {
-#else
-        if ((size << 1) > 0) {
-#endif
-        pImpl->setCapacity(size << 1);
-    } else {
-        pImpl->setCapacity(size);
-    }
+    const size_t limit = std::numeric_limits<size_t>::max();
+    pImpl->setCapacity(size <= limit / 2 ? size * 2 : size);
 }
 
 char *EasyBuffer::Data() {

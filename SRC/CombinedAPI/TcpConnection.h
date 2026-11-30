@@ -123,8 +123,6 @@ public:
 	int write(const char* buffer, int length) const;
 
 private:
-	static const int NUM_CONNECTION_RETRIES = 3;
-
 	//! Setup method common to all constructors.
 	void init();
 
@@ -136,6 +134,7 @@ private:
 
 	#ifdef _WIN32 // Windows socket implementation
 	WSADATA   wsaData_;
+	bool      winsockReady_ = false;
 	SOCKET    ndiSocket_;
 	#else // Mac or Linux
 	//! File descriptor for the socket

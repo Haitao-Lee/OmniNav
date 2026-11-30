@@ -68,6 +68,9 @@ struct URStatus {
 };
 using PURStatusT = std::shared_ptr<URStatus>;
 
+namespace URControllerInner { struct Packet; }
+Q_DECLARE_METATYPE(std::shared_ptr<URControllerInner::Packet>)
+
 class URController : public QObject {
 Q_OBJECT
 public:
@@ -126,8 +129,8 @@ public:
 
 signals:
 
-    void newPacket(void *pPacket); // Internal use.
-    void newOutPacket(void *pPacket); // Internal use.
+    void newPacket(const std::shared_ptr<URControllerInner::Packet>& packet); // Internal use.
+    void newOutPacket(const std::shared_ptr<URControllerInner::Packet>& packet); // Internal use.
     void NewStatus(PURStatusT status);
 
 private:

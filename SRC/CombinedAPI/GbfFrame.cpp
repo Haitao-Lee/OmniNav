@@ -43,11 +43,11 @@
 #include "GbfFrame.h"
 #include "GbfSystemAlert.h"
 
-GbfFrame::GbfFrame(BufferedReader& reader, int dataItems)
+GbfFrame::GbfFrame(BufferedReader& reader, int dataItems, int depth)
 {
 	for (int i = 0; i < dataItems; i++)
 	{
-		data.push_back(GbfFrameDataItem(reader));
+		data.emplace_back(reader, depth + 1);
 	}
 }
 
@@ -67,7 +67,7 @@ std::vector<ToolData> GbfFrame::getToolData() const
 		// Go through the GBF components on each GbfFrameDataItem
 		for (int c = 0; c < data[i].frameData->components.size(); c++)
 		{
-			GbfComponent* component = data[i].frameData->components[c];
+			GbfComponent* component = data[i].frameData->components[c].get();
 			if (component->componentType == GbfComponentType::Data6D)
 			{
 				// Go through each 6D on this GBF component
@@ -146,7 +146,7 @@ std::vector<ToolData> GbfFrame::getToolData() const
 					{
 						if (tools[t].transform.toolHandle == buttonData->toolHandle)
 						{
-							bool toolExists = false;
+							toolExists = true;
 							tools[t].buttons = buttonData->data;
 							break;
 						}
@@ -217,7 +217,7 @@ std::string GbfFrameDataItem::toString() const
 	return stream.str();
 }
 
-GbfFrameDataItem::GbfFrameDataItem(BufferedReader& reader)
+GbfFrameDataItem::GbfFrameDataItem(BufferedReader& reader, int depth)
 {
 	frameType = reader.get_byte();
 	frameSequenceIndex = reader.get_byte();
@@ -225,5 +225,5 @@ GbfFrameDataItem::GbfFrameDataItem(BufferedReader& reader)
 	frameNumber = reader.get_uint32();
 	timespec_s = reader.get_uint32();
 	timespec_ns = reader.get_uint32();
-	frameData = new GbfContainer(reader);
+	frameData = std::make_unique<GbfContainer>(reader, depth);
 }

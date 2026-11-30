@@ -10,6 +10,8 @@ VTK_MODULE_INIT(vtkRenderingFreeType)
 #include <QFont>
 #include <QMap>
 #include <QtGlobal>
+#include <vtkNew.h>
+#include <vtkOutputWindow.h>
 
 #include "OmniNav.h"
 
@@ -43,6 +45,11 @@ void myMessageOutput(QtMsgType type, const QMessageLogContext &, const QString &
 
 int main(int argc, char *argv[])
 {
+    // Keep VTK diagnostics on the console instead of opening a native window.
+    vtkNew<vtkOutputWindow> vtkDiagnostics;
+    vtkOutputWindow::SetInstance(vtkDiagnostics);
+    vtkObject::GlobalWarningDisplayOn();
+
     // ================== ① OpenGL backend (must be first). ==================
     // QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
@@ -67,8 +74,6 @@ int main(int argc, char *argv[])
     // ================== ④ Qt/VTK miscellaneous setup. ==================
     qInstallMessageHandler(myMessageOutput);
     app.setStyleSheet("QToolTip { color: black; background-color: #ffffff; border: 1px solid gray; image: none; }");
-
-    vtkObject::GlobalWarningDisplayOff();
 
     qRegisterMetaType<QMap<QString, QString>>("QMap<QString,QString>");
     qRegisterMetaType<QMap<int, QString>>("QMap<int,QString>");

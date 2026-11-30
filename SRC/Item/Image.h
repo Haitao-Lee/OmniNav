@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <bitset>
 #include <vector>
 #include <string>
 #include <tuple> 
@@ -36,7 +37,7 @@ public:
                       vtkSmartPointer<vtkColorTransferFunction> ctf3d, 
                       vtkSmartPointer<vtkPiecewiseFunction> pwf3d);
     
-    void adjustActors(double current_center[3]);
+    std::bitset<3> adjustActors(const double current_center[3]);
 
     vtkSmartPointer<vtkImageData> getImageData() const { return m_imageData; }
     std::vector<vtkSmartPointer<vtkProp>> getActors() const { return m_actors; }
@@ -45,11 +46,13 @@ public:
     std::string getOrientation() const { return m_orientation; }
     std::string getAge() const { return m_patientAge; }
     std::string getPath() const { return m_path; }
+    const std::string& getLoadError() const { return m_loadError; }
     const int* getResolution() const { return m_dimensions; }
     const double* getSpacing() const { return m_spacing; }
     
 private:
     std::string m_path;
+    std::string m_loadError;
     std::string m_orientation;
     std::string m_patientName = "unknown";
     std::string m_patientAge = "unknown";

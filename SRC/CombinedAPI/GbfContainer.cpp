@@ -36,28 +36,25 @@
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 
 #include "GbfContainer.h"
 
-GbfContainer::GbfContainer(BufferedReader& reader)
+GbfContainer::GbfContainer(BufferedReader& reader, int depth)
 {
+	if (depth > 16) throw std::out_of_range("NDI frame nesting exceeds limit");
 	// Read the GBF header info so we know how to parse the data
 	gbfVersion = reader.get_uint16();
 	componentCount = reader.get_uint16();
+	if (componentCount > reader.remaining() / 12)
+		throw std::out_of_range("Incomplete NDI component list");
+	components.reserve(componentCount);
 
 	// Read each item in the container
 	for ( uint16_t i = 0; i < componentCount; i++ )
 	{
 		// Push the component to the std::vector and read the next one...
-		components.push_back(GbfComponent::buildComponent(reader));
-	}
-}
-
-GbfContainer::~GbfContainer()
-{
-	for ( int i = 0; i < components.size(); i++)
-	{
-		delete components[i];
+		components.push_back(GbfComponent::buildComponent(reader, depth));
 	}
 }
 

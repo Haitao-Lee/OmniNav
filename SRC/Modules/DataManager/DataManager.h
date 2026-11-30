@@ -1,5 +1,6 @@
 #pragma once
 #include <QSplitter>
+#include <array>
 #include <vector>
 #include <QSlider>
 #include <QJsonObject>
@@ -107,6 +108,8 @@ public:
 signals:
     void color3DChanged(QColor top, QColor bottom);
     void signalUpdateViews();
+    void signalUpdateSliceAppearance(bool update3DSlicePlanes);
+    void signalUpdateVolumeAppearance();
     void signalAddImage(Image* dicom, int row, int last);
     void signalDeleteImage(Image* dicom);
     void signalAddMesh(Model3D* Mesh);
@@ -153,13 +156,16 @@ private:
     int m_currentLandmarkIndex = -1;
     int m_currentRomIndex = -1;
 
-    int m_lower2Dvalue = 0;
-    int m_upper2Dvalue = 0;
-    int m_lower3Dvalue = 0;
-    int m_upper3Dvalue = 0;
+    int m_displayMinimum = -2048;
+    int m_displayMaximum = 3071;
+    int m_lower2Dvalue = -800;
+    int m_upper2Dvalue = 500;
+    int m_lower3Dvalue = -600;
+    int m_upper3Dvalue = 2000;
+    std::array<int, 2> m_appliedVolumeRange{};
 
     double m_volOpacity = 1.0;
-    double m_volColors[3][3];
+    double m_volColors[3][3] = {{1.0, 1.0, 1.0}, {1.0, 1.0, 1.0}, {1.0, 1.0, 1.0}};
 
     QColor m_top3DColor;
     QColor m_bottom3DColor;
@@ -167,7 +173,8 @@ private:
     // Threshold segmentation state
     bool m_thresholdActive = false;
     vtkSmartPointer<vtkImageThreshold> m_imageThreshold;
-    vtkSmartPointer<vtkImageMapToColors> m_thresholdColorMap[3];
+    vtkSmartPointer<vtkImageReslice> m_thresholdReslices[3];
+    vtkSmartPointer<vtkImageThreshold> m_thresholdSliceMasks[3];
     vtkSmartPointer<vtkImageActor> m_thresholdOverlayActors[3];
     vtkSmartPointer<vtkLookupTable> m_thresholdLut;
 
@@ -190,6 +197,7 @@ private:
     void createActions() override;
     void loadConfig() override;
     void updateProperty();
+    void clearImageOverlays();
 
     void scanDirectory(const QDir& dir, QStringList& images, QStringList& models,
                        QStringList& landmarks, QStringList& transforms, QStringList& tools);
@@ -252,7 +260,6 @@ public:
     // Paint tool
     bool isPaintActive() const { return m_paintActive; }
     void paintAtPosition(int viewIdx, double worldPos[3]);
-    void updatePaintOverlay(int viewIdx);
     vtkImageActor* getPaintOverlayActor(int i) const {
         return (i >= 0 && i < 3) ? m_paintOverlayActors[i] : nullptr;
     }

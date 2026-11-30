@@ -51,12 +51,12 @@ public:
 	 * @brief Parses data from a BX2 reply that has been read into the buffer.
 	 * @param reader The BufferedReader which has already read an entire reply.
 	 */
-	GbfContainer(BufferedReader& reader);
+	GbfContainer(BufferedReader& reader, int depth = 0);
 
 	/**
 	 * @brief Frees memory for any GbfComponents that were created.
 	 */
-	virtual ~GbfContainer();
+	virtual ~GbfContainer() = default;
 
 	/**
 	 * @brief Returns a string representation of the data for debugging purposes.
@@ -66,7 +66,7 @@ public:
 	// Public member data
 	uint16_t gbfVersion;
 	uint16_t componentCount;
-	std::vector<GbfComponent*> components;
+	std::vector<std::unique_ptr<GbfComponent>> components;
 };
 
 #endif // GBF_CONTAINER_HPP

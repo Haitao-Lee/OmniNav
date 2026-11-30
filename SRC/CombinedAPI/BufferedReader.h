@@ -38,6 +38,7 @@
 
 #include <string>
 #include <vector>
+#include <limits>
 
 #include <stdint.h> // for uint8_t etc...
 
@@ -69,7 +70,24 @@ public:
 	 * @brief Reads a specified number of bytes from the connection.
 	 * @param numBytes The number of bytes to read.
 	 */
-	void readBytes(int numBytes);
+	bool readBytes(int numBytes);
+
+	// Remove bytes from the end after validating a packet trailer.
+	void discardTrailer(size_t length);
+	size_t remaining() const;
+
+	class ScopedReadLimit
+	{
+	public:
+		ScopedReadLimit(BufferedReader& reader, size_t length);
+		~ScopedReadLimit();
+		ScopedReadLimit(const ScopedReadLimit&) = delete;
+		ScopedReadLimit& operator=(const ScopedReadLimit&) = delete;
+
+	private:
+		BufferedReader& reader_;
+		size_t previous_;
+	};
 
 	/**
 	 * @brief Move ahead in the buffer by a specified number of bytes.
@@ -101,6 +119,7 @@ private:
 	Connection* connection_;
 	std::vector<byte_t> buffer_;
 	int currentIndex_;
+	size_t limit_ = std::numeric_limits<size_t>::max();
 };
 
 #endif // BUFFERED_READER_HPP

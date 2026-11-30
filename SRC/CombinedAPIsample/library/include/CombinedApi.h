@@ -244,8 +244,9 @@ public:
 	 * @brief Loads a tool definition file (.rom) to a port using PVWR.
 	 * @param romFilePath The path to the .rom file to load.
 	 * @param portHandle The port handle (2 hex chars) that was previously requested.
+	 * @returns True when every PVWR chunk is accepted by the device.
 	 */
-	void loadSromToPort(std::string romFilePath, int portHandle) const;
+	bool loadSromToPort(std::string romFilePath, int portHandle) const;
 
 	/**
 	 * @brief Enters tracking mode using TSTART.

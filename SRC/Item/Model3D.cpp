@@ -158,6 +158,9 @@ void Model3D::setPrjActor(vtkSmartPointer<vtkActor> actor, int num)
     
     if (num >= 0 && num < static_cast<int>(m_projectActors.size())) {
         m_projectActors[num] = actor;
+    } else if (num == static_cast<int>(m_projectActors.size())) {
+        // Allow callers to append the next projected actor, matching Landmark::setPrjActor().
+        m_projectActors.push_back(actor);
     }
 }
 

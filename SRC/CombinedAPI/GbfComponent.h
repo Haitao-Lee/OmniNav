@@ -37,6 +37,7 @@
 #define GBF_COMPONENT_HPP
 
 #include <string>
+#include <memory>
 #include <vector>
 
 #include <stdint.h> // for uint8_t etc...
@@ -55,7 +56,7 @@ public:
 	 * @brief Reads a component off of the BufferedReader.
 	 * @param reader The reader whose buffer contains binary data to parse.
 	 */
-	static GbfComponent* buildComponent(BufferedReader& reader);
+	static std::unique_ptr<GbfComponent> buildComponent(BufferedReader& reader, int depth);
 
 	/**
 	 * @brief Returns a string representation of the data for debugging purposes.

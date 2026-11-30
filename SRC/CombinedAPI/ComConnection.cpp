@@ -156,8 +156,7 @@ int ComConnection::write(const char* buffer, int length) const
 		// FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM, NULL, GetLastError(), MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), errorMessage, 256, NULL);
 		return -1;
 	}
-   // A successful write sends the number of bytes requested
-   return length;
+   return static_cast<int>(lpLength);
 }
 
 int ComConnection::read(char* buffer, int length) const
@@ -172,8 +171,7 @@ int ComConnection::read(char* buffer, int length) const
 		return -1;
 	}
 
-	// A successful read returned the number of bytes requested
-	return length;
+	return static_cast<int>(lpLength);
 }
 
 #else // Mac/Linux serial port implementation

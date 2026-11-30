@@ -20,6 +20,12 @@ namespace IOUtility {
 
     nonstd::span<char> ReadPacket(QIODevice *device, EasyBuffer &buffer);
 
+    enum class PacketReadResult { Incomplete, Ready, Error };
+    // An RTDE packet begins with a two-byte size and a one-byte type.
+    // Keep incomplete bytes in the device until the complete packet is available.
+    PacketReadResult ReadAvailablePacket(QIODevice *device, EasyBuffer &buffer,
+                                         nonstd::span<char> &payload);
+
     nonstd::span<char> ReadPacketAndCheckCRC32(DataStream &dataStream, EasyBuffer &buffer);
 
     bool WritePacket(DataStream &dataStream, nonstd::span<const char> dataSpan);

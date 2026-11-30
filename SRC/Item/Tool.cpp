@@ -161,7 +161,8 @@ void Tool::setActor(vtkSmartPointer<vtkActor> actor) {
     m_actor->GetProperty()->SetOpacity(m_opacity);
     m_actor->GetProperty()->SetColor(m_color);
     m_actor->SetVisibility(m_visible ? 1 : 0);
-    m_actor->SetUserMatrix(m_finalMatrix); 
+    // The actor matrix includes the tool direction correction on top of the tracked pose.
+    m_actor->SetUserMatrix(m_actorMatrix);
 }
 
 void Tool::setRawMatrix(vtkSmartPointer<vtkMatrix4x4> rawMatrix) {

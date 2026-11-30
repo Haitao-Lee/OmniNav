@@ -4,12 +4,40 @@
 #include "scope_guard.hpp"
 
 #include <QAbstractSocket>
+#include <QDeadlineTimer>
+#include <limits>
 
 #include <spdlog/spdlog.h>
 
 #include <utility>
 
 namespace IOUtility {
+    namespace {
+        constexpr int kHeaderBytes = 2;
+        constexpr int kMinimumPacketBytes = kHeaderBytes + 1;
+        constexpr auto kMaxPayloadBytes = std::numeric_limits<uint16_t>::max() - kHeaderBytes;
+        constexpr int kIoTimeoutMs = 5000;
+    }
+
+    PacketReadResult ReadAvailablePacket(QIODevice *device, EasyBuffer &buffer,
+                                         nonstd::span<char> &payload) {
+        payload = {};
+        if (!device) return PacketReadResult::Error;
+        if (device->bytesAvailable() < kHeaderBytes) return PacketReadResult::Incomplete;
+
+        char header[kHeaderBytes];
+        if (device->peek(header, kHeaderBytes) != kHeaderBytes) return PacketReadResult::Error;
+        const auto length = net2loc<uint16_t>({header, header + kHeaderBytes});
+        if (length < kMinimumPacketBytes) return PacketReadResult::Error;
+        if (device->bytesAvailable() < length) return PacketReadResult::Incomplete;
+
+        buffer.Ensure(length);
+        if (!TryReadAll(device, buffer.Data(), length, nullptr, false)) {
+            return PacketReadResult::Error;
+        }
+        payload = buffer.GetSpan(kHeaderBytes, length);
+        return PacketReadResult::Ready;
+    }
 
     nonstd::span<char> ReadPacket(DataStream &dataStream, EasyBuffer &buffer) {
         uint16_t packetLength = -1;
@@ -24,7 +52,8 @@ namespace IOUtility {
             packetLength = net2loc<uint16_t>({packetLengthBuf, packetLengthBuf + 2});
         }
 
-        packetLength -= 2;
+        if (packetLength < kMinimumPacketBytes) return {};
+        packetLength -= kHeaderBytes;
         buffer.Ensure(packetLength);
         auto ret = dataStream.readRawData(buffer.Data(), packetLength);
         if (ret != packetLength) return {};
@@ -44,7 +73,8 @@ namespace IOUtility {
         }
         packetLength = net2loc<uint16_t>({packetLengthBuf, packetLengthBuf + 2});
 
-        packetLength -= 2;
+        if (packetLength < kMinimumPacketBytes) return {};
+        packetLength -= kHeaderBytes;
         buffer.Ensure(packetLength);
         ret = TryReadAll(device, buffer.Data(), packetLength);
         if (!ret) [[unlikely]] {
@@ -59,21 +89,24 @@ namespace IOUtility {
         static thread_local EasyBuffer buffer(1024);
         static thread_local EasyDataIO dio;
 
-        auto packetLength = dataSpan.size() + 2;
+        if (dataSpan.empty() || dataSpan.size() > kMaxPayloadBytes) return false;
+        auto packetLength = dataSpan.size() + kHeaderBytes;
         buffer.Ensure(packetLength);
         dio.SetBuffer(buffer.GetSpan());
 
         dio.Write((uint16_t) packetLength);
         dio.WriteRawBytes(dataSpan);
 
-        return dataStream.writeRawData(buffer.Data(), dio.GetWritePos()) != -1;
+        return dataStream.writeRawData(buffer.Data(), dio.GetWritePos()) ==
+               static_cast<int>(dio.GetWritePos());
     }
 
     bool WritePacket(QIODevice *device, nonstd::span<const char> dataSpan) {
         static thread_local EasyBuffer buffer(1024);
         static thread_local EasyDataIO dio;
 
-        auto packetLength = dataSpan.size() + 2;
+        if (dataSpan.empty() || dataSpan.size() > kMaxPayloadBytes) return false;
+        auto packetLength = dataSpan.size() + kHeaderBytes;
         buffer.Ensure(packetLength);
         dio.SetBuffer(buffer.GetSpan());
 
@@ -84,18 +117,21 @@ namespace IOUtility {
     }
 
     bool TryReadAll(QIODevice *device, char *data, size_t len, size_t *out, bool ableToWait) {
-        size_t cur = 0, ret;
+        size_t cur = 0;
         auto closer = sg::make_scope_guard([&]() { if (out) *out = cur; });
+        if (!device || (!data && len != 0)) return false;
+        QDeadlineTimer deadline(kIoTimeoutMs);
         while (cur != len) {
             if (device->bytesAvailable() <= 0 && ableToWait) { // TODO: When wait is unsupported, manually wait for readyRead().
-                auto ok = device->waitForReadyRead(-1);
+                auto ok = !deadline.hasExpired() &&
+                    device->waitForReadyRead(static_cast<int>(deadline.remainingTime()));
                 if (!ok) [[unlikely]] {
                     SPDLOG_WARN("Failed while waiting for more data to read: {}",
                                 qPrintable(device->errorString()));
                     return false;
                 }
             }
-            ret = device->read(data + cur, len - cur);
+            const auto ret = device->read(data + cur, len - cur);
             if (ret <= 0) [[unlikely]] {
                 SPDLOG_WARN("Failed to read data from data stream: {}",
                             qPrintable(device->errorString()));
@@ -107,21 +143,24 @@ namespace IOUtility {
     }
 
     bool TryWriteAll(QIODevice *device, const char *data, size_t len, size_t *out, bool ableToWait) {
-        size_t cur = 0, ret;
+        size_t cur = 0;
         auto closer = sg::make_scope_guard([&]() { if (out) *out = cur; });
+        if (!device || (!data && len != 0)) return false;
+        QDeadlineTimer deadline(kIoTimeoutMs);
         while (cur != len) {
             if (device->bytesToWrite() > 0 && ableToWait) {
-                auto ok = device->waitForBytesWritten(-1);
+                auto ok = !deadline.hasExpired() &&
+                    device->waitForBytesWritten(static_cast<int>(deadline.remainingTime()));
                 if (!ok) [[unlikely]] {
                     SPDLOG_WARN("Failed while waiting for cur data to be written: {}",
                                 qPrintable(device->errorString()));
                     return false;
                 }
             }
-            ret = device->write(data + cur, len - cur);
+            const auto ret = device->write(data + cur, len - cur);
             if (ret <= 0) [[unlikely]] {
                 SPDLOG_WARN("Failed to write data to data stream: {}", qPrintable(device->errorString()));
-                return true;
+                return false;
             }
             cur += ret;
         }
@@ -139,6 +178,11 @@ namespace IOUtility {
 
     nonstd::span<char> JoinAndWrite(const std::vector<std::string> &strList, char connector, EasyBuffer &buffer) {
         static thread_local EasyDataIO dio;
+        if (strList.empty()) {
+            // Return an empty span instead of underflowing the separator count.
+            return buffer.GetSpan(0, 0);
+        }
+
         size_t totalLength = strList.size() - 1;
         for (const auto &str: strList) {
             totalLength += str.length();

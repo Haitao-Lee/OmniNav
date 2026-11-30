@@ -9,6 +9,7 @@
 #include "static_block.hpp"
 
 #include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QTcpSocket>
 #include <QThread>
 #include <QFile>
@@ -20,7 +21,7 @@
 #include <shared_mutex>
 #include <vector>
 #include <string>
-#include <atomic>
+#include <utility>
 #include <qDebug.h>
 
 static_block {
@@ -31,7 +32,7 @@ static_block {
 namespace URControllerInner {
 
     struct Packet {
-        enum PacketType {
+        enum PacketType : uint8_t {
             RTDE_REQUEST_PROTOCOL_VERSION = 86,
             RTDE_GET_URCONTROL_VERSION = 118,
             RTDE_TEXT_MESSAGE = 77,
@@ -47,7 +48,7 @@ namespace URControllerInner {
         uint16_t data_len;
 
         nonstd::span<char> getSpan() const {
-            return {data.get(), data.get() + data_len};
+            return {data.get(), data_len};
         }
 
         void initData(uint16_t length) {
@@ -59,11 +60,14 @@ namespace URControllerInner {
             }
         }
 
-        static Packet *newPacketFromRaw(nonstd::span<const char> dataSpan) {
-            auto ret = new Packet();
-            ret->type = (PacketType) dataSpan[0];
+        static std::shared_ptr<Packet> newPacketFromRaw(nonstd::span<const char> dataSpan) {
+            if (dataSpan.empty()) return {};
+            auto ret = std::make_shared<Packet>();
+            ret->type = static_cast<PacketType>(static_cast<uint8_t>(dataSpan[0]));
             ret->initData(dataSpan.size() - 1);
-            std::copy_n(dataSpan.begin() + 1, ret->data_len, ret->data.get());
+            if (ret->data_len != 0) {
+                std::copy_n(dataSpan.begin() + 1, ret->data_len, ret->data.get());
+            }
             return ret;
         }
     };
@@ -84,16 +88,17 @@ namespace URControllerInner {
 struct URController::impl {
 
     QString host;
-    QTcpSocket *socket;
+    QTcpSocket *socket = nullptr;
     std::unique_ptr<DataStream> dataStream;
 
     URController *qThis = nullptr;
 
     uint8_t outputRecipeId = -1;
     uint8_t inputRecipeId = -1;
-    std::atomic_bool isValid, isSendingStatus;
+    std::atomic_bool isValid{false}, isSendingStatus{false};
     QMetaObject::Connection newDataPacketConnection;
     QMetaObject::Connection newStatusConnection;
+    QMetaObject::Connection newOutPacketConnection;
 
     PURStatusT lastStatus;
     std::shared_mutex rwMu;
@@ -112,6 +117,9 @@ struct URController::impl {
     }
 
     bool writePacket(PPacketT packet) const {
+        if (!socket || !dataStream || socket->state() != QAbstractSocket::ConnectedState) {
+            return false;
+        }
         static thread_local EasyBuffer buffer(1024);
         buffer.Ensure(packet->data_len + 1);
         buffer.Data()[0] = packet->type;
@@ -119,13 +127,12 @@ struct URController::impl {
         std::copy(dataSpan.begin(), dataSpan.end(), buffer.Data() + 1);
         auto ret = IOUtility::WritePacket(*dataStream,
                                           buffer.GetSpan(0, packet->data_len + 1));
-        IOUtility::TryFlushIODevice(socket);
+        if (ret) IOUtility::TryFlushIODevice(socket);
         return ret;
     }
 
-    void onNewOutPacket(void *pPacket) const {
-        auto realPacket = std::shared_ptr<PacketT>((PacketT *) pPacket);
-        auto ok = writePacket(std::move(realPacket));
+    void onNewOutPacket(const PPacketT& packet) const {
+        auto ok = writePacket(packet);
         if (!ok) {
             SPDLOG_WARN("Failed to send packet.");
         }
@@ -133,7 +140,7 @@ struct URController::impl {
 
     void writeCmdPacket(PCmdPacketT packet) const {
         static thread_local EasyDataIO dio;
-        auto outPacket = std::make_unique<PacketT>();
+        auto outPacket = std::make_shared<PacketT>();
         outPacket->type = URControllerInner::Packet::RTDE_DATA_PACKAGE;
         outPacket->initData(102);
         dio.SetBuffer(outPacket->getSpan());
@@ -149,7 +156,7 @@ struct URController::impl {
         dio.Write(packet->maxAngA); // 8 bytes
         dio.Write(packet->timeSlice); // 8 bytes
         dio.Write(packet->pTerm); // 8 bytes
-        emit qThis->newOutPacket(outPacket.release());
+        emit qThis->newOutPacket(outPacket);
     }
 
     PPacketT sendPacketAndGetReply(PPacketT packet) const {
@@ -158,10 +165,8 @@ struct URController::impl {
         pWaiter->Reset();
         auto connection =
                 QObject::connect(qThis, &URController::newPacket,
-                                 [type = packet->type, waiter = pWaiter](void *packet) {
-                                     auto realPacket = (PacketT *) packet;
-                                     if (realPacket->type != type) return;
-                                     emit waiter->Notify(std::shared_ptr<PacketT>(realPacket));
+                                 [type = packet->type, waiter = pWaiter](const PPacketT& reply) {
+                                     if (reply->type == type) emit waiter->Notify(reply);
                                  });
         auto closer = sg::make_scope_guard([&]() { QObject::disconnect(connection); });
 
@@ -183,10 +188,16 @@ struct URController::impl {
 
     void tryReadPacket() const {
         static thread_local EasyBuffer buffer(1024);
-        while (socket->bytesAvailable() > 0) {
-            auto data = IOUtility::ReadPacket(*dataStream, buffer);
-            auto packet = PacketT::newPacketFromRaw(data);
-            emit qThis->newPacket(packet); // Wrap into a smart pointer immediately after receiving.
+        while (socket && socket->bytesAvailable() > 0) {
+            nonstd::span<char> data;
+            const auto result = IOUtility::ReadAvailablePacket(socket, buffer, data);
+            if (result == IOUtility::PacketReadResult::Incomplete) return;
+            if (result == IOUtility::PacketReadResult::Error) {
+                SPDLOG_WARN("Invalid RTDE framing; closing the connection.");
+                socket->abort();
+                return;
+            }
+            emit qThis->newPacket(PacketT::newPacketFromRaw(data));
         }
     }
 
@@ -198,7 +209,7 @@ struct URController::impl {
         loc2net((uint16_t) 2, packet->getSpan());
 
         auto reply = sendPacketAndGetReply(packet);
-        return reply && reply->data[0] == 1; // 1 means success
+        return reply && reply->data_len == 1 && reply->data[0] == 1;
     }
 
     bool setupOutput(double frequency) {
@@ -233,7 +244,7 @@ struct URController::impl {
         dio.WriteRawBytes(dataSpan); // variable names
 
         auto reply = sendPacketAndGetReply(packet);
-        if (!reply) return false;
+        if (!reply || reply->data_len < 1) return false;
         outputRecipeId = reply->data[0];
         if (outputRecipeId == 0) {
             SPDLOG_ERROR("Recipe invalid.");
@@ -271,7 +282,7 @@ struct URController::impl {
         std::copy_n(dataSpan.data(), dataSpan.size(), packet->data.get());
 
         auto reply = sendPacketAndGetReply(packet);
-        if (!reply) return false;
+        if (!reply || reply->data_len < 1) return false;
         inputRecipeId = reply->data[0];
         if (inputRecipeId == 0) {
             SPDLOG_ERROR("Recipe invalid.");
@@ -296,14 +307,18 @@ struct URController::impl {
         QString scriptPath = QCoreApplication::applicationDirPath() + "/URScript.script";
     
         auto script = QFile(scriptPath);
-        if (!script.exists()) {
+        if (!script.open(QIODevice::ReadOnly)) {
             SPDLOG_ERROR("Failed to open file URScript.script.");
             return false;
         }
-        script.open(QIODevice::ReadOnly);
-
         auto scriptData = script.readAll();
-        auto ret = IOUtility::TryWriteAll(sSocket.release(), scriptData.data(), scriptData.size());
+        auto ret = !scriptData.isEmpty() &&
+            IOUtility::TryWriteAll(sSocket.get(), scriptData.constData(), scriptData.size());
+        QDeadlineTimer deadline(5000);
+        while (ret && sSocket->bytesToWrite() > 0) {
+            ret = !deadline.hasExpired() &&
+                sSocket->waitForBytesWritten(static_cast<int>(deadline.remainingTime()));
+        }
         if (!ret) {
             SPDLOG_ERROR("Failed to install URScript.");
             return false;
@@ -318,7 +333,7 @@ struct URController::impl {
         packet->initData(0);
 
         auto reply = sendPacketAndGetReply(packet);
-        return reply && reply->data[0] == 1; // 1 means success
+        return reply && reply->data_len == 1 && reply->data[0] == 1;
     }
 
     bool pauseSending() const {
@@ -327,14 +342,20 @@ struct URController::impl {
         packet->initData(0);
 
         auto reply = sendPacketAndGetReply(packet);
-        return reply && reply->data[0] == 1; // 1 means success
+        return reply && reply->data_len == 1 && reply->data[0] == 1;
     }
 
-    void onNewDataPackage(void *packet) const {
+    void onNewDataPackage(const PPacketT& realPacket) const {
         static thread_local EasyDataIO dio;
 
-        auto realPacket = PPacketT((PacketT *) packet);
         if (realPacket->type != decltype(realPacket->type)::RTDE_DATA_PACKAGE) return;
+        // Recipe ID, timestamp, ten VECTOR6D fields, three status words, and BOOL.
+        constexpr int expectedBytes = 1 + 8 + 10 * 6 * 8 + 3 * 4 + 1;
+        if (realPacket->data_len != expectedBytes) {
+            SPDLOG_WARN("RTDE status payload length does not match the negotiated recipe.");
+            if (socket) socket->abort();
+            return;
+        }
         dio.SetBuffer(realPacket->getSpan());
 
         uint8_t recipeID;
@@ -353,10 +374,10 @@ struct URController::impl {
         ReadRobotVector(dio, status->actual_qd);
         ReadRobotVector(dio, status->actual_TCP_pose);
         ReadRobotVector(dio, status->actual_TCP_speed);
-        ReadRobotVector(dio, status->actual_TCP_force);
-
+        // Keep this order identical to setupOutput(); all following fields are VECTOR6D.
         ReadRobotVector(dio, status->target_TCP_pose);
         ReadRobotVector(dio, status->target_TCP_speed);
+        ReadRobotVector(dio, status->actual_TCP_force);
 
         static thread_local int32_t robotModeValue;
         dio.Read(robotModeValue);
@@ -383,34 +404,53 @@ struct URController::impl {
     void onIODeviceAboutToClose() {
         isSendingStatus = false;
         isValid = false;
-   
-     
+        std::unique_lock lock(rwMu);
+        lastStatus.reset();
+    }
+
+    void clearTransport() {
+        QObject::disconnect(newOutPacketConnection);
+        QObject::disconnect(newStatusConnection);
+        QObject::disconnect(newDataPacketConnection);
+        dataStream.reset();
+        if (socket) {
+            QObject::disconnect(socket, nullptr, qThis, nullptr);
+            delete std::exchange(socket, nullptr);
+        }
+        onIODeviceAboutToClose();
     }
 };
 
 URController::URController(const QString &host) :
         pImpl(std::make_unique<impl>()) {
+    qRegisterMetaType<std::shared_ptr<URControllerInner::Packet>>();
     pImpl->host = host;
     pImpl->qThis = this;
 }
 
-URController::~URController() = default;
+URController::~URController() {
+    pImpl->clearTransport();
+}
 
 bool URController::Init(double frequency) {
     if (!pImpl->checkThread()) return false;
-    if (pImpl->isValid.exchange(true)) {
+    if (pImpl->isValid) {
         SPDLOG_WARN("Status reporter is initialized.");
         return false;
     }
-    auto closer = sg::make_scope_guard([&]() { pImpl->isValid = false; });
+    pImpl->clearTransport();
+    pImpl->isValid = true;
+    auto closer = sg::make_scope_guard([&]() { pImpl->clearTransport(); });
 
     auto pSocket = NetworkUtility::NewSocketAsClient(pImpl->host, 30004);
     if (!pSocket) return false;
     pImpl->socket = pSocket.release();
     pImpl->socket->setParent(this);
-    QObject::connect(pImpl->socket, &QIODevice::readyRead,
+    QObject::connect(pImpl->socket, &QIODevice::readyRead, this,
                      std::bind(&impl::tryReadPacket, pImpl.get()));
-    QObject::connect(pImpl->socket, &QIODevice::aboutToClose,
+    QObject::connect(pImpl->socket, &QIODevice::aboutToClose, this,
+                     std::bind(&impl::onIODeviceAboutToClose, pImpl.get()));
+    QObject::connect(pImpl->socket, &QTcpSocket::disconnected, this,
                      std::bind(&impl::onIODeviceAboutToClose, pImpl.get()));
 
     pImpl->dataStream = std::make_unique<DataStream>(pImpl->socket);
@@ -437,7 +477,7 @@ bool URController::Init(double frequency) {
     pImpl->newStatusConnection =
         QObject::connect(this, &URController::NewStatus,
             std::bind(&impl::onNewStatus, pImpl.get(), _1));
-    QObject::connect(this, &URController::newOutPacket, this,
+    pImpl->newOutPacketConnection = QObject::connect(this, &URController::newOutPacket, this,
         std::bind(&impl::onNewOutPacket, pImpl.get(), _1));
 
     okRet = pImpl->installProgram();

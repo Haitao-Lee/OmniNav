@@ -35,9 +35,13 @@
 //----------------------------------------------------------------------------
 
 #include <fstream>
+#include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 
 #include "BufferedReader.h"
 #include "CombinedApi.h"
@@ -47,6 +51,18 @@
 #include "SystemCRC.h"
 #include "TcpConnection.h"
 
+namespace {
+constexpr int kTransportError = -2000;
+constexpr size_t kMaxTextResponse = 65536;
+
+bool isHex(const std::string& text)
+{
+	return !text.empty() && std::all_of(text.begin(), text.end(), [](unsigned char ch) {
+		return std::isxdigit(ch) != 0;
+	});
+}
+}
+
 CombinedApi::CombinedApi()
 {
 	connection_ = NULL;
@@ -55,8 +71,14 @@ CombinedApi::CombinedApi()
 
 CombinedApi::~CombinedApi()
 {
-	delete connection_;
+	disconnect();
 	delete crcValidator_;
+}
+
+void CombinedApi::disconnect()
+{
+	delete connection_;
+	connection_ = nullptr;
 }
 
 int CombinedApi::connect(std::string hostname)
@@ -64,24 +86,19 @@ int CombinedApi::connect(std::string hostname)
 	// std::cout << "Connecting to " << hostname << " ..." << std::endl;
 
 	// Delete any old connection
-	if (connection_ != NULL)
-	{
-		delete connection_;
-	}
+	disconnect();
 
 	// Determine if the device uses serial or ethernet communication
-	int errorCode = 0;
+	int errorCode = kTransportError;
 	if (hostname.substr(0,3).compare("COM") == 0 || hostname.substr(0,4).compare("/dev") == 0)
 	{
 		// Create a new ComConnection
 		connection_ = new ComConnection(hostname);
 
 		// Once the connection is open, the host and device need to agree on a baud rate
-		if (connection_->isConnected())
+		if (connection_->isConnected() && static_cast<ComConnection*>(connection_)->sendSerialBreak())
 		{
 			// A serial break is sent to reset the device to the default 9600 baud rate
-			static_cast<ComConnection*>(connection_)->sendSerialBreak();
-
 			// Wait for the system to reply RESET
 			errorCode = getErrorCodeFromResponse(readResponse());
 
@@ -103,11 +120,14 @@ int CombinedApi::connect(std::string hostname)
 		errorCode = connection_->isConnected() ? 0 : -1;
 	}
 
+	if (errorCode != 0) disconnect();
 	return errorCode;
 }
 
 int CombinedApi::setCommParams(CommBaudRateEnum::value baudRate, int dataBits, int parity, int stopBits, int enableHandshake) const
 {
+	auto* serial = dynamic_cast<ComConnection*>(connection_);
+	if (!serial) return kTransportError;
 	// Send the COMM command
 	std::string command =  std::string("COMM ").append(intToString(baudRate)).append(intToString(dataBits)).append(intToString(parity))
 											   .append(intToString(stopBits)).append(intToString(enableHandshake));
@@ -120,7 +140,9 @@ int CombinedApi::setCommParams(CommBaudRateEnum::value baudRate, int dataBits, i
 	if (errorCode == 0)
 	{
 		// std::cout << "Debug: configuring host baud rate..." << std::endl;
-		dynamic_cast<ComConnection*>(connection_)->setSerialPortParams(CommBaudRateEnum::toInt(baudRate), (dataBits > 0 ? 7 : 8), parity, stopBits, enableHandshake);
+		if (!serial->setSerialPortParams(CommBaudRateEnum::toInt(baudRate), (dataBits > 0 ? 7 : 8),
+		                                 parity, stopBits, enableHandshake))
+			return kTransportError;
 	}
 	return errorCode;
 }
@@ -162,7 +184,11 @@ std::vector<PortHandleInfo> CombinedApi::portHandleSearchRequest(PortHandleSearc
 	}
 
 	// Return the response as a std::vector of easy to use objects
+	if (response.size() < 2 || !isHex(response.substr(0, 2)))
+		return portHandleInfoVector;
 	int numPortHandles = stringToInt(response.substr(0,2));
+	if (response.size() != static_cast<size_t>(2 + 5 * numPortHandles) || !isHex(response))
+		return portHandleInfoVector;
 	for (int i = 0; i < numPortHandles; i ++)
 	{
 		portHandleInfoVector.push_back(PortHandleInfo(response.substr(i * 5 + 2, 2), (uint8_t) stringToInt(response.substr(i * 5 + 4, 3))));
@@ -196,7 +222,7 @@ int CombinedApi::portHandleRequest(std::string hardwareDevice, std::string syste
 	int errorCode = getErrorCodeFromResponse(response);
 	if (errorCode == 0)
 	{
-		return stringToInt(response);
+		return response.size() == 2 && isHex(response) ? stringToInt(response) : kTransportError;
 	}
 	else
 	{
@@ -261,6 +287,8 @@ PortHandleInfo CombinedApi::portHandleInfo(std::string portHandle) const
 	}
 
 	// Parse the information from the response
+	if (response.size() < 33 || !isHex(response.substr(31, 2)))
+		return PortHandleInfo(portHandle);
 	std::string toolType = response.substr(0,8);
 	std::string toolId = response.substr(8,12);
 	toolId.erase(toolId.find_last_not_of(" \n\r\t") + 1); // .trim() whitespace
@@ -285,30 +313,37 @@ int CombinedApi::loadActiveDummyTool() const
 	return portHandleRequest("********", "*", "0", "00", "01");
 }
 
-void CombinedApi::loadSromToPort(std::string romFilePath, int portHandle) const
+bool CombinedApi::loadSromToPort(std::string romFilePath, int portHandle) const
 {
 	// If the port handle is invalid, print an error message and return
 	if (portHandle < 0)
 	{
 		// std::cout << "Invalid port handle: " << portHandle << std::endl;
-		return;
+		return false;
 	}
 
 	// If the .rom file cannot be opened, print an error message and return
-	std::ifstream inputFileStream(romFilePath.c_str(), std::ios_base::binary);
+	std::ifstream inputFileStream(romFilePath.c_str(), std::ios_base::binary | std::ios_base::ate);
 	if (!inputFileStream.is_open())
 	{
 		// std::cout << "Cannot open file: " + romFilePath << std::endl;
-		return;
+		return false;
 	}
+	const auto size = inputFileStream.tellg();
+	// PVWR addresses are encoded in four hex digits.
+	if (size <= 0 || size > 65536) return false;
+	inputFileStream.seekg(0);
 
 	// Read the entire file and convert it to ASCII hex characters
 	std::stringstream romStream;
 	romStream << std::setfill('0') << std::hex;
-	while (!inputFileStream.eof())
+	char rawByte = 0;
+	while (inputFileStream.get(rawByte))
 	{
-		romStream << std::setw(2)  << inputFileStream.get();
+		// Cast through unsigned char so bytes above 0x7F are formatted as two hex digits.
+		romStream << std::setw(2) << static_cast<int>(static_cast<unsigned char>(rawByte));
 	}
+	if (!inputFileStream.eof() || inputFileStream.bad()) return false;
 	inputFileStream.close();
 
 	// Tool data is sent in chunks of 128 hex characters (64-bytes).
@@ -316,8 +351,15 @@ void CombinedApi::loadSromToPort(std::string romFilePath, int portHandle) const
 	const int messageSizeChars = 128;
 	const int messageSizeBytes = 64;
 	std::string toolDefinition = romStream.str();
+	if (toolDefinition.empty())
+	{
+		return false;
+	}
 	int remainder = toolDefinition.size() % messageSizeChars;
-	toolDefinition.append((messageSizeChars - remainder), '0');
+	if (remainder != 0)
+	{
+		toolDefinition.append((messageSizeChars - remainder), '0');
+	}
 	const int totalIterations =  (int)toolDefinition.size() / messageSizeChars;
 	std::string command = "";
 	int errorCode = 0;
@@ -339,12 +381,15 @@ void CombinedApi::loadSromToPort(std::string romFilePath, int portHandle) const
 		if (errorCode != 0)
 		{
 			// std::cout << "PVWR returned error: " << errorToString(errorCode) << std::endl;
-			return;
+			return false;
 		}
 
 		// Reset the stringstream used to print fixed width address sizes
 		startAddressStream.str("");
+		startAddressStream.clear();
 	}
+
+	return true;
 }
 
 int CombinedApi::startTracking() const
@@ -372,14 +417,19 @@ std::string CombinedApi::getTrackingDataTX(const uint16_t options) const
 }
 
 std::vector<ToolData> CombinedApi::getTrackingDataBX(const uint16_t options) const
-{
+try {
+	if ((options & ~(TrackingReplyOption::TransformData | TrackingReplyOption::AllTransforms)) != 0)
+		return {};
 	// Send the BX command
 	std::string command =  std::string("BX ").append(intToHexString(options, 4));
-	sendCommand(command);
+	if (sendCommand(command) < 0) return {};
 
 	// Open a buffered reader on the connection to easily parse the binary reply
 	BufferedReader reader(connection_);
-	reader.readBytes(6);
+	if (!reader.readBytes(6)) {
+		connection_->disconnect();
+		return {};
+	}
 	uint16_t startSequence = reader.get_uint16();
 	uint16_t replyLengthBytes = reader.get_uint16();
 
@@ -400,7 +450,10 @@ std::vector<ToolData> CombinedApi::getTrackingDataBX(const uint16_t options) con
 	}
 
 	// Get all of the data once we know how many bytes to read: replyLengthBytes + 2 bytes for trailing CRC16
-	reader.readBytes(replyLengthBytes + 2);
+	if (!reader.readBytes(replyLengthBytes + 2)) {
+		connection_->disconnect();
+		return {};
+	}
 
 	// Verify the CRC16 of the data
 	reader.skipBytes(replyLengthBytes);
@@ -411,6 +464,7 @@ std::vector<ToolData> CombinedApi::getTrackingDataBX(const uint16_t options) con
 		return std::vector<ToolData>();
 	}
 	reader.skipBytes(-replyLengthBytes -2); // move the BufferedReader's pointer back so we can parse the data
+	reader.discardTrailer(2);
 
 	// Debugging: print the raw binary and/or interpreted strings
 	/*std::cout << reader.toString() << std::endl;
@@ -427,6 +481,7 @@ std::vector<ToolData> CombinedApi::getTrackingDataBX(const uint16_t options) con
 
 	std::vector<ToolData> toolDataVector;
 	uint8_t numHandles = reader.get_byte();
+	toolDataVector.reserve(numHandles);
 	for (uint8_t i = 0; i < numHandles; i++)
 	{
 		// Create a new ToolData
@@ -478,13 +533,15 @@ std::vector<ToolData> CombinedApi::getTrackingDataBX(const uint16_t options) con
 
 	// Return the tool data
 	return toolDataVector;
+} catch (const std::out_of_range&) {
+	return {};
 }
 
 std::vector<ToolData> CombinedApi::getTrackingDataBX2(std::string options) const
-{
+try {
 	// Send the BX2 command
 	std::string command =  std::string("BX2 ").append(options);
-	sendCommand(command);
+	if (sendCommand(command) < 0) return {};
 
 	// Open a buffered reader on the connection to easily parse the binary reply
 	BufferedReader reader(connection_);
@@ -493,7 +550,10 @@ std::vector<ToolData> CombinedApi::getTrackingDataBX2(std::string options) const
 	// (2-bytes) StartSequence: indicates how to parse the reply. A5C4 (normal)
 	// (2-bytes) ReplyLength: length of the reply in bytes
 	// (2-bytes) CRC16
-	reader.readBytes(6);
+	if (!reader.readBytes(6)) {
+		connection_->disconnect();
+		return {};
+	}
 	uint16_t startSequence = reader.get_uint16();
 	uint16_t replyLengthBytes = reader.get_uint16();
 
@@ -515,7 +575,10 @@ std::vector<ToolData> CombinedApi::getTrackingDataBX2(std::string options) const
 	}
 
 	// Get all of the data once we know how many bytes to read: replyLengthBytes + 2 bytes for trailing CRC16
-	reader.readBytes(replyLengthBytes + 2);
+	if (!reader.readBytes(replyLengthBytes + 2)) {
+		connection_->disconnect();
+		return {};
+	}
 
 	// Verify the CRC16 of the data
 	reader.skipBytes(replyLengthBytes);
@@ -526,6 +589,7 @@ std::vector<ToolData> CombinedApi::getTrackingDataBX2(std::string options) const
 		return std::vector<ToolData>();
 	}
 	reader.skipBytes(-replyLengthBytes -2); // move the BufferedReader's pointer back so we can parse the data
+	reader.discardTrailer(2);
 
 	// Parse the binary into meaningful objects
 	GbfContainer container(reader);
@@ -546,13 +610,15 @@ std::vector<ToolData> CombinedApi::getTrackingDataBX2(std::string options) const
 		if (container.components[i]->componentType == GbfComponentType::Frame)
 		{
 			// Every GBF frame has GbfFrameDataItems for each type of tool: Passive, ActiveWireless, Active
-			GbfFrame* frame = static_cast<GbfFrame*>(container.components[i]);
+			auto* frame = static_cast<GbfFrame*>(container.components[i].get());
 			retVal = frame->getToolData();
 		}
 	}
 
 	// If we didn't find any, then return an empty vector
 	return retVal;
+} catch (const std::out_of_range&) {
+	return {};
 }
 
 std::string CombinedApi::intToString(int input, int width) const
@@ -582,15 +648,19 @@ int CombinedApi::stringToInt(std::string input) const
 
 int CombinedApi::getErrorCodeFromResponse(std::string response) const
 {
+	if (response.empty()) return kTransportError;
 	// Parse the error code from the response string and return it
 	int errorCode = 0;
 	if (response.substr(0,5).compare("ERROR") == 0)
 	{
 		errorCode = stringToInt(response.substr(5,2));
+		if (errorCode == 0 || response.size() < 7 || !isHex(response.substr(5, 2)))
+			return kTransportError;
 	}
 	else if (response.substr(0,7).compare("WARNING") == 0)
 	{
 		errorCode = stringToInt(response.substr(7,2)) + WARNING_CODE_OFFSET;
+		if (response.size() < 9 || !isHex(response.substr(7, 2))) return kTransportError;
 	}
 
 	// Use negative error codes to distinguish between port handles an errors.
@@ -599,37 +669,37 @@ int CombinedApi::getErrorCodeFromResponse(std::string response) const
 
 std::string CombinedApi::readResponse() const
 {
-	// Declare an empty string to hold the response
-	std::string response = std::string("");
-	char lastChar = '\0';
-
-	// Read from the device until we encounter a terminating carriage return (CR)
-	while (lastChar != CR)
+	if (!connection_ || !connection_->isConnected()) return {};
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	std::string response;
+	bool terminated = false;
+	while (response.size() < kMaxTextResponse && std::chrono::steady_clock::now() < deadline)
 	{
-		connection_->read(&lastChar, 1);
-		response += lastChar;
+		char next = '\0';
+		if (connection_->read(&next, 1) != 1) break;
+		if (next == CR) {
+			terminated = true;
+			break;
+		}
+		response += next;
 	}
-
-	// Trim trailing CR and verify the CRC16
-	response.erase(response.length() - 1); // strip CR (1 char)
-	unsigned int replyCRC16 = (unsigned int) stringToInt(response.substr(response.length() - 4 , 4));
-	response.erase(response.length() - 4, 4); // strip CRC16 (4 chars)
-	if (crcValidator_->calculateCRC16(response.c_str(), (int) response.length()) != replyCRC16)
-	{
-		// std::cout << "CRC16 failed!" << std::endl;
+	if (!terminated) {
+		connection_->disconnect();
+		return {};
 	}
-	
-	// send response to terminal
-	// std::cout << "<<" << response << std::endl;	
-
-	// Return whatever string the device responded with
+	if (response.size() < 5) return {};
+	const std::string checksum = response.substr(response.size() - 4);
+	if (!isHex(checksum)) return {};
+	response.resize(response.size() - 4);
+	if (crcValidator_->calculateCRC16(response.c_str(), static_cast<int>(response.size())) !=
+	    static_cast<unsigned int>(stringToInt(checksum))) return {};
 	return response;
 }
 
 int CombinedApi::sendCommand(std::string command) const
 {
 	// Display an error message if there is no open socket
-	if (!connection_->isConnected())
+	if (!connection_ || !connection_->isConnected())
 	{
 		// std::cout << "Cannot send command: " << command << "- No open socket!" << std::endl;
 		return -1;
@@ -640,11 +710,22 @@ int CombinedApi::sendCommand(std::string command) const
 
 	// Add CR character to command and write the command to the socket
 	command += CR;
-	return connection_->write(command.c_str(), (int)command.length());
+	const int length = static_cast<int>(command.size());
+	int sent = 0;
+	while (sent < length) {
+		const int count = connection_->write(command.c_str() + sent, length - sent);
+		if (count <= 0 || count > length - sent) {
+			connection_->disconnect();
+			return kTransportError;
+		}
+		sent += count;
+	}
+	return sent;
 }
 
 std::string CombinedApi::errorToString(int errorCode)
 {
+	if (errorCode == kTransportError) return "Incomplete or invalid device response.";
 	errorCode *= -1; // restore the errorCode to a positive value
 	if (errorCode > WARNING_CODE_OFFSET)
 	{
@@ -658,7 +739,8 @@ std::string CombinedApi::errorToString(int errorCode)
 
 std::string CombinedApi::getWarningString(int warnCode)
 {
-	if (warnCode < 0 || warnCode >= sizeof(warningStrings))
+	const int warningCount = static_cast<int>(sizeof(warningStrings) / sizeof(warningStrings[0]));
+	if (warnCode < 0 || warnCode >= warningCount)
 	{
 		return "Warning code not found.";
 	}
@@ -670,7 +752,8 @@ std::string CombinedApi::getWarningString(int warnCode)
 
 std::string CombinedApi::getErrorString(int errorCode)
 {
-	if (errorCode < 0 || errorCode >= sizeof(errorStrings))
+	const int errorCount = static_cast<int>(sizeof(errorStrings) / sizeof(errorStrings[0]));
+	if (errorCode < 0 || errorCode >= errorCount)
 	{
 		return "Error code not found.";
 	}

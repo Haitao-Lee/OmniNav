@@ -150,7 +150,7 @@ private:
     void addPointToDataManager(const Eigen::Vector3d& point);
     Eigen::Matrix4d calculateRegistrationFromLandmarks(
         const std::vector<Landmark*>& sourceList, 
-        const std::vector<Landmark*>& targetList
+        const std::vector<Landmark*>& targetList, double* rmsError = nullptr
     );
     
     Eigen::Matrix4d computeAverageMatrix(const std::vector<Eigen::Matrix4d>& matrices);

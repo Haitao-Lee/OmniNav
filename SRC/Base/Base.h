@@ -1,6 +1,10 @@
 #pragma once
 
+#include <bitset>
+#include <initializer_list>
+
 #include <QtWidgets/QMainWindow>
+#include <QElapsedTimer>
 #include <QVector>
 #include <QSplitter>
 #include <QJsonObject>
@@ -55,8 +59,6 @@ public:
         ALLWIN = 4
     };
 
-    QList<int> m_renderViewIds = {0, 1, 2, 3};
-
     const QJsonObject& getConfig() const { return m_config; }
     Ui::BaseClass& getUi() { return ui; }
     const QVector<QLabel*>& getRegisMarks() const { return m_regisMarks; }
@@ -64,10 +66,6 @@ public:
     QSplitter* getWholeVsplitter() const { return whole_vsplitter; }
     ViewMode getViewMode() const { return m_viewMode; }
     int getCrossLineSign() const { return m_cross_line_sign; }
-    void setNextRenderTargets(const QList<int>& ids) {
-        m_renderViewIds = ids;
-    }
-
     const QVector<vtkSmartPointer<vtkRenderWindow>>& getVtkRenderWindows() const { return m_vtkRenderWindows; }
     const QVector<vtkSmartPointer<vtkRenderer>>& getRenderers() const { return m_renderers; }
     const QVector<vtkSmartPointer<vtkRenderer>>& getContourRenderers() const { return m_contourRenderers; }
@@ -98,12 +96,12 @@ protected:
     QVector<vtkSmartPointer<vtkActor>> m_lineActors;
     vtkSmartPointer<vtkOrientationMarkerWidget> m_3DOrientationWidget;
 
-    QTimer* m_renderTimer = nullptr;
-    bool m_renderPending = false;
-
     void closeEvent(QCloseEvent* e) override;
+    void showEvent(QShowEvent* event) override;
+    void changeEvent(QEvent* event) override;
     void updateViews();
     void updateView(int view_num);
+    void requestRender(std::initializer_list<int> views);
 
     void initSplitters();
     void initVTKviews();
@@ -112,7 +110,9 @@ protected:
     void loadConfig();
     void initRenderTimer();
     void createActions();
-    void resetCamera(vtkRenderer* renderer, int parallelProjection = 0, double* viewUp = nullptr);
+    void resetCamera(vtkRenderer* renderer, int parallelProjection = 0,
+                     const double* viewUp = nullptr);
+    void resetCameraToBounds(vtkRenderer* renderer);
     void add2DLineActors();
     void reposition2DLineActors();
 
@@ -133,4 +133,12 @@ protected slots:
     void onCrossLinesUpdate();
     void doThrottledRender();
     void setInteractiveRendering(bool enable);
+
+private:
+    void scheduleRender();
+
+    QTimer* m_renderTimer = nullptr;
+    QElapsedTimer m_lastRenderStart;
+    std::bitset<ALLWIN> m_pendingRenderViews;
+    bool m_rendering = false;
 };

@@ -86,7 +86,8 @@ private:
     void initProjectPipelines();
     void clearProjectPipelines();
     void updateProjectSlice();
-    void renderContourViews();
+    void syncContourAppearance();
+    void updateContourClipping(int view);
     void updateSliceByLeftClicking0(vtkObject* caller, unsigned long eventId, void* callData);
     void updateSliceByLeftClicking1(vtkObject* caller, unsigned long eventId, void* callData);
     void updateSliceByRightClicking1(vtkObject* caller, unsigned long eventId, void* callData);

@@ -1,0 +1,34 @@
+QWidget {
+    font: 9pt "Microsoft YaHei UI"; color: #f2f2f2; background: transparent;
+}
+QWidget#comBench, QWidget#benchBody, QScrollArea#comScroll, QScrollArea#comScroll > QWidget {
+    background: #323232; border: none;
+}
+QFrame#benchHead {background: #323232; border: none;}
+QFrame#comLinkBar {background: #383838; border-bottom: 1px solid #535357;}
+QFrame#comCommands {background: #323232; border: none;}
+QToolButton#comSettings {background: @glass@; color: white; font: 700 9pt "Microsoft YaHei UI"; border: 1px solid rgba(237,238,241,52); border-top-color: rgba(237,238,241,155); border-radius: @sectionRadius@; text-align: left; padding: 2px 6px;}
+QToolButton#comSettings:hover, QToolButton#comSettings:focus {background: rgba(200,200,200,90); border-color: #dedede;}
+QFrame[rule="true"] {background: #53525a; border: none;}
+QFrame[panel="true"] {background: #383838; border: 1px solid #525255; border-radius: 11px;}
+QLabel[ink="section"], QLabel[ink="value"] {
+    font: 700 9pt "Microsoft YaHei UI"; color: white;
+}
+QLabel[ink="caption"] {color: #dddddf;}
+QLabel[ink="muted"], QLabel[ink="limit"], QLabel[ink="status"] {color: #cccccf;}
+QLabel[ink="status"][tone="error"] {color: #ffdae0;}
+QLabel[ink="status"][tone="pending"] {color: #f0d5ad;}
+QLabel[ink="preview"] {
+    background: #4c3440; color: #ffd7e0;
+    border-left: 2px solid #ef92a9; padding: 4px 7px;
+}
+QLabel[ink="badge"] {background: #b8b7bd; border: none; border-radius: 4px;}
+QLabel[ink="badge"][tone="active"] {background: #91d1ae;}
+QLabel[ink="badge"][tone="pending"] {background: #efc27b;}
+QLabel[ink="badge"][tone="error"] {background: #efa0a9;}
+QProgressBar {background: #28282b; border: none; border-radius: 2px;}
+QProgressBar::chunk {background: @purple@; border-top: 1px solid #bdbdc6; border-radius: 2px;}
+QScrollBar:vertical {background: #323232; width: 10px; margin: 0;}
+QScrollBar::handle:vertical {background: #737377; min-height: 24px; border-radius: 4px; margin: 1px;}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height: 0;}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {background: transparent; border: none;}

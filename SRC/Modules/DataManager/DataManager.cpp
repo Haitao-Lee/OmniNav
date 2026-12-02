@@ -1,4 +1,6 @@
-﻿#include "DataManager.h"
+﻿#include "UiTheme.h"
+#include "DataManager.h"
+#include "DataActionExports.h"
 #include <QMessageBox>
 #include <QCloseEvent>
 #include <QJsonDocument>
@@ -10,16 +12,24 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QCoreApplication>
-#include <QRegularExpression>
 #include <QFileDialog>
 #include <QStandardPaths>
 #include <QColorDialog>
 #include <QListView>
 #include <QSignalBlocker>
+#include <QSaveFile>
+#include <QLineEdit>
+#include <QStyledItemDelegate>
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <vtkNIFTIImageWriter.h>
+#include <vtkNew.h>
+#include <vtkErrorCode.h>
+#include <vtkFeatureEdges.h>
+#include <vtkPolyDataConnectivityFilter.h>
+#include <vtkPolyDataNormals.h>
+#include <vtkTriangleFilter.h>
 #include <vtkMetaImageWriter.h>
 #include <vtkSphereSource.h>
 #include <vtkLineSource.h>
@@ -43,6 +53,39 @@
 #include <vtkTransform.h>
 #include <vtkTransformPolyDataFilter.h>
 
+
+namespace {
+// Keep the compact table display, but never seed an editor from rounded presentation text.
+class NumericDataEditor final : public QStyledItemDelegate {
+public:
+    NumericDataEditor(DataManager& manager, QTableWidget* table) : QStyledItemDelegate(table), manager_(manager) {}
+    void setEditorData(QWidget* editor, const QModelIndex& index) const override {
+        auto* line = qobject_cast<QLineEdit*>(editor);
+        const int row = index.row();
+        if (!line || row < 0) return QStyledItemDelegate::setEditorData(editor, index);
+        auto number = [](double x) { return QString::number(x, 'g', std::numeric_limits<double>::max_digits10); };
+        QStringList parts;
+        if (index.model() == manager_.getUi().landmark_tw->model() && row < static_cast<int>(manager_.getLandmarks().size())) {
+            const auto* xyz = manager_.getLandmarks()[row]->getCoordinates();
+            for (int i = 0; i < 3; ++i) parts << number(xyz[i]);
+            line->setText(parts.join(", "));
+        } else if (index.model() == manager_.getUi().transform_tw->model() && row < static_cast<int>(manager_.getOmniTransforms().size())) {
+            const auto& matrix = manager_.getOmniTransforms()[row]->getValueRef();
+            for (int r = 0; r < 4; ++r) {
+                QStringList columns;
+                for (int c = 0; c < 4; ++c) columns << number(matrix(r, c));
+                parts << columns.join(", ");
+            }
+            line->setText("[" + parts.join("; ") + "]");
+        } else {
+            return QStyledItemDelegate::setEditorData(editor, index);
+        }
+        line->selectAll();
+    }
+private:
+    DataManager& manager_;
+};
+}
 
 DataManager::DataManager(QWidget* parent)
     : BaseModule(parent)
@@ -71,127 +114,17 @@ void DataManager::init() {
 
 void DataManager::initButton()
 {
-    const QString toolTipStyle =
-        "QToolTip {"
-        "color: black;"
-        "background-color: #ffffff;"
-        "border: 1px solid gray;"
-        "image: none;"
-        "}";
-
-    const QString textBaseStyle = 
-        "QPushButton{"
-        "background-color:rgba(77,77,115,136);"
-        "border-style:outset;"
-        "border-width:1px;"
-        "border-radius:20px;"
-        "border-color:rgba(255,255,255,30);"
-        "color:rgba(255,255,255,255);"
-        "padding:6px;"; 
-
-    const QString iconBaseStyle = 
-        "QPushButton{"
-        "background-color:rgba(77,77,115,136);"
-        "border-style:outset;"
-        "border-width:1px;"
-        "border-radius:15px;"
-        "border-color:rgba(255,255,255,30);"
-        "color:rgba(255,255,255,255);"
-        "padding:6px;"; 
-
-    const QString hoverStyle = 
-        "QPushButton:hover{"
-        "background-color:rgba(200,200,200,100);"
-        "border-color:rgba(255,255,255,200);"
-        "color:rgba(255,255,255,255);"
-        "}";
-
-    const QString pressedGreen = 
-        "QPushButton:pressed{"
-        "background-color:rgba(100,255,100,200);"
-        "border-color:rgba(255,255,255,30);"
-        "border-style:inset;"
-        "color:rgba(255,255,255,255);"
-        "}";
-
-    const QString pressedDark = 
-        "QPushButton:pressed{"
-        "background-color:rgba(20,20,20,0);"
-        "border-color:rgba(255,255,255,30);"
-        "border-style:inset;"
-        "color:rgba(255,255,255,255);"
-        "}";
-
-    auto applyTheme = [&](QPushButton* btn, const QString& baseStyle, const QString& pressedStyle, bool extraBorders) {
-        QString finalStyle = baseStyle;
-
-        QString currentSheet = btn->styleSheet();
-        QRegularExpression regex("image\\s*:\\s*url\\([^)]+\\);", QRegularExpression::CaseInsensitiveOption);
-        QRegularExpressionMatch match = regex.match(currentSheet);
-        if (match.hasMatch()) {
-            finalStyle += match.captured(0);
-        }
-
-        if (extraBorders) {
-            finalStyle += "border-top:1px solid rgb(237, 238, 241);"
-                          "border-bottom:1px solid rgb(237, 238, 241);";
-        }
-        finalStyle += "}";
-
-        finalStyle += pressedStyle + hoverStyle + toolTipStyle;
-        btn->setStyleSheet(finalStyle);
-    };
-
-    applyTheme(ui.sliceplanes_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.paint_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.threshold_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.reset_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.measure_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.volume_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.project_btn, textBaseStyle, pressedGreen, true);
-
-    // Add checked state style for toggle buttons.
-    const QString checkedStyle =
-        "QPushButton:checked{"
-        "background-color:rgba(46,204,113,255);"
-        "border-style:outset;"
-        "border-width:1px;"
-        "border-radius:20px;"
-        "border-color:rgba(255,255,255,50);"
-        "color:white;"
-        "padding:6px;"
-        "}";
-
-    ui.measure_btn->setStyleSheet(ui.measure_btn->styleSheet() + checkedStyle);
-    ui.project_btn->setStyleSheet(ui.project_btn->styleSheet() + checkedStyle);
-    ui.threshold_btn->setStyleSheet(ui.threshold_btn->styleSheet() + checkedStyle);
-    ui.sliceplanes_btn->setStyleSheet(ui.sliceplanes_btn->styleSheet() + checkedStyle);
-    ui.paint_btn->setStyleSheet(ui.paint_btn->styleSheet() + checkedStyle);
-
-    applyTheme(ui.callibration_btn, textBaseStyle, pressedDark, true);
-    applyTheme(ui.robotics_btn, textBaseStyle, pressedDark, true);
-    applyTheme(ui.location_btn, textBaseStyle, pressedGreen, true);
-    ui.location_btn->setStyleSheet(ui.location_btn->styleSheet() + checkedStyle);
-
-    applyTheme(ui.add_img_btn, iconBaseStyle, pressedDark, true);
-    applyTheme(ui.delete_img_btn, iconBaseStyle, pressedDark, true);
-    applyTheme(ui.export_img_btn, iconBaseStyle, pressedDark, true);
-
-    applyTheme(ui.add_landmark_btn, iconBaseStyle, pressedDark, true);
-    applyTheme(ui.delete_landmark_btn, iconBaseStyle, pressedDark, true);
-    applyTheme(ui.export_landmark_btn, iconBaseStyle, pressedDark, true);
-
-    applyTheme(ui.add_model_btn, iconBaseStyle, pressedDark, true);
-    applyTheme(ui.delete_model_btn, iconBaseStyle, pressedDark, true);
-    applyTheme(ui.export_model_btn, iconBaseStyle, pressedDark, true);
-
-    applyTheme(ui.add_tool_btn, iconBaseStyle, pressedDark, true);
-    applyTheme(ui.delete_tool_btn, iconBaseStyle, pressedDark, true);
-    applyTheme(ui.export_tool_btn, iconBaseStyle, pressedDark, true);
-
-    applyTheme(ui.add_transform_btn, iconBaseStyle, pressedDark, true);
-    applyTheme(ui.delete_transform_btn, iconBaseStyle, pressedDark, true);
-    applyTheme(ui.export_transform_btn, iconBaseStyle, pressedDark, true);
+    UiTheme::controls(ui.centralwidget);
+    for (auto* row : {ui.horizontalLayout_16, ui.horizontalLayout_17, ui.horizontalLayout_19,
+                      ui.horizontalLayout_22, ui.horizontalLayout_20}) {
+        for (int i = row->count() - 1; i >= 0; --i)
+            if (row->itemAt(i)->spacerItem()) delete row->takeAt(i);
+        row->setContentsMargins(5, 6, 5, 6);
+        row->setSpacing(4);
+        for (int i = 0; i < row->count(); ++i) row->setStretch(i, 1);
+    }
+    ui.gridLayout_5->setAlignment(Qt::AlignTop);
+    ui.operation_box->setMaximumHeight(ui.operation_box->sizeHint().height());
 }
 
 
@@ -230,6 +163,8 @@ void DataManager::initDataWidget()
     ui.landmark_tw->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
     // Rows are indexed by capture order and are also used for point pairing.
     ui.landmark_tw->setSortingEnabled(false);
+    for (auto* table : {ui.landmark_tw, ui.transform_tw})
+        table->setItemDelegateForColumn(1, new NumericDataEditor(*this, table));
     ui.tool_tw->setEditTriggers(QAbstractItemView::NoEditTriggers);
     ui.transform_tw->setEditTriggers(QAbstractItemView::NoEditTriggers);   
 }
@@ -272,196 +207,8 @@ void DataManager::initProperty()
     m_imageThreshold->SetOutValue(0);
     m_imageThreshold->SetOutputScalarTypeToUnsignedChar();
 
-    const QString bgColor = "rgba(40, 44, 52, 255)";
-    const QString focusBgColor = "rgba(20, 20, 25, 255)";
-    const QString borderColor = "rgba(255, 255, 255, 35)";
-    const QString hoverBorderColor = "rgba(255, 255, 255, 100)";
-    const QString accentColor = "#00FF7F";
-    const QString selectionBg = "rgba(0, 255, 127, 100)";
-    const QString iosGreen = "#30D158"; 
-    const QString iosText = "#FFFFFF";
-
-    const QString commonStyle = QString(
-        "QAbstractSpinBox, QLineEdit, QComboBox {"
-        "    background-color: %1;"
-        "    border: 1px solid %3;"
-        "    border-radius: 4px;"
-        "    color: #E0E0E0;"
-        "    padding: 4px 8px;"
-        "    selection-background-color: %6;"
-        "    selection-color: white;"
-        "    min-height: 20px;"
-        "}"
-        "QAbstractSpinBox:hover, QLineEdit:hover, QComboBox:hover {"
-        "    border: 1px solid %4;"
-        "    background-color: rgba(55, 60, 68, 255);"
-        "}"
-        "QAbstractSpinBox:focus, QLineEdit:focus, QComboBox:focus {"
-        "    border: 1px solid %5;"
-        "    background-color: %2;"
-        "}"
-        "QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {"
-        "    background-color: transparent;"
-        "    border-left: 1px solid rgba(255, 255, 255, 10);"
-        "    width: 16px;"
-        "    border-top-right-radius: 4px;"
-        "    border-bottom-right-radius: 4px;"
-        "}"
-        "QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {"
-        "    background-color: rgba(255, 255, 255, 20);"
-        "}"
-        "QAbstractSpinBox::up-arrow, QAbstractSpinBox::down-arrow {"
-        "    width: 0px;"
-        "    height: 0px;"
-        "    border: none;"
-        "}"
-        "QComboBox::drop-down {"
-        "    border: none;"
-        "    border-left: 1px solid rgba(255, 255, 255, 10);"
-        "    width: 20px;"
-        "}"
-        "QComboBox::down-arrow {"
-        "    width: 0px;"
-        "    height: 0px;"
-        "    border: none;"
-        "}"
-        "QComboBox QAbstractItemView {"
-        "    background-color: #2D2D33;"
-        "    border: 1px solid #454545;"
-        "    selection-background-color: %6;"
-        "    selection-color: white;"
-        "    outline: 0px;"
-        "}"
-    ).arg(bgColor, focusBgColor, borderColor, hoverBorderColor, accentColor, selectionBg);
-
-    const QString checkboxStyle = QString(
-        "QCheckBox {"
-        "    color: #E0E0E0;"
-        "    spacing: 8px;"
-        "}"
-        "QCheckBox::indicator {"
-        "    width: 16px;"
-        "    height: 16px;"
-        "    border: 1px solid %1;"
-        "    border-radius: 3px;"
-        "    background-color: rgba(0, 0, 0, 40);"
-        "}"
-        "QCheckBox::indicator:hover {"
-        "    border: 1px solid %2;"
-        "    background-color: rgba(255, 255, 255, 10);"
-        "}"
-        "QCheckBox::indicator:checked {"
-        "    background-color: %3;"
-        "    border: 1px solid %3;"
-        "}"
-        "QCheckBox::indicator:checked:hover {"
-        "    background-color: #00CC66;"
-        "    border: 1px solid #00CC66;"
-        "}"
-    ).arg(borderColor, hoverBorderColor, accentColor);
-
-    const QString scrollbarStyle = QString(
-        "QScrollBar:vertical {"
-        "    border: none;"
-        "    background: #18181C;"
-        "    width: 10px;"
-        "    margin: 0px;"
-        "    border-radius: 5px;"
-        "}"
-        "QScrollBar::handle:vertical {"
-        "    background: #4A4A55;"
-        "    min-height: 30px;"
-        "    border-radius: 3px;"
-        "    margin: 2px;"
-        "}"
-        "QScrollBar::handle:vertical:hover {"
-        "    background: #6A6A75;"
-        "}"
-        "QScrollBar::handle:vertical:pressed {"
-        "    background: %1;"
-        "}"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
-        "    height: 0px;"
-        "}"
-        "QScrollBar:horizontal {"
-        "    border: none;"
-        "    background: #18181C;"
-        "    height: 10px;"
-        "    margin: 0px;"
-        "    border-radius: 5px;"
-        "}"
-        "QScrollBar::handle:horizontal {"
-        "    background: #4A4A55;"
-        "    min-width: 30px;"
-        "    border-radius: 3px;"
-        "    margin: 2px;"
-        "}"
-        "QScrollBar::handle:horizontal:hover {"
-        "    background: #6A6A75;"
-        "}"
-        "QScrollBar::handle:horizontal:pressed {"
-        "    background: %1;"
-        "}"
-        "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {"
-        "    width: 0px;"
-        "}"
-    ).arg(accentColor);
-
-    const QString toggleStyle = QString(
-        "QCheckBox {"
-        "    color: %1;"
-        "    spacing: 10px;"
-        "    font-weight: 500;"
-        "}"
-        "QCheckBox::indicator {"
-        "    width: 36px;"
-        "    height: 20px;"
-        "    border-radius: 10px;"
-        "    border: none;"
-        "}"
-        "QCheckBox::indicator:unchecked {"
-        "    background-color: #39393D;"
-        "}"
-        "QCheckBox::indicator:checked {"
-        "    background-color: %2;"
-        "}"
-        "QCheckBox::indicator:unchecked:hover {"
-        "    background-color: #48484A;"
-        "}"
-    ).arg(iosText, iosGreen);
-
-    const QString colorBtnStyle = QString(
-        "QPushButton {"
-        "    background-color: %1;"
-        "    color: #000000;"
-        "    border-radius: 12px;"
-        "    padding: 6px 16px;"
-        "    font-weight: 500;"
-        "    border: 2px solid transparent;"
-        "}"
-        "QPushButton:hover {"
-        "    border: 2px solid #333333;"
-        "}"
-        "QPushButton:pressed {"
-        "    padding-left: 17px;"
-        "    padding-top: 7px;"
-        "}"
-    ).arg(iosGreen);
-
-    ui.lower2Dbox->setStyleSheet(commonStyle);
-    ui.upper2Dbox->setStyleSheet(commonStyle);
-    ui.lower3Dbox->setStyleSheet(commonStyle);
-    ui.upper3Dbox->setStyleSheet(commonStyle);
-
-    ui.lower2Dbar->setStyleSheet(scrollbarStyle);
-    ui.upper2Dbar->setStyleSheet(scrollbarStyle);
-    ui.lower3Dbar->setStyleSheet(scrollbarStyle);
-    ui.upper3Dbar->setStyleSheet(scrollbarStyle);
-
-    ui.volume_cbox->setStyleSheet(toggleStyle);
-
-    ui.color3D_btn_top->setStyleSheet(colorBtnStyle);
-    ui.color3D_btn_bot->setStyleSheet(colorBtnStyle);
+    UiTheme::swatch(ui.color3D_btn_top, m_top3DColor.isValid() ? m_top3DColor : QColor("#4d4d73"));
+    UiTheme::swatch(ui.color3D_btn_bot, m_bottom3DColor.isValid() ? m_bottom3DColor : QColor("#292936"));
 
     const int minRange = m_displayMinimum;
     const int maxRange = m_displayMaximum;
@@ -488,49 +235,8 @@ void DataManager::initProperty()
     ui.upper3Dbox->setValue(m_upper3Dvalue);
     ui.upper3Dbar->setValue(m_upper3Dvalue);
 
-    const QString darkComboBoxStyle = 
-        "QComboBox {"
-        "background-color: rgba(45, 45, 48, 220);"
-        "border: 1px solid rgba(255, 255, 255, 30);"
-        "border-radius: 15px;"
-        "padding: 6px 10px 6px 20px;"
-        "color: rgba(255, 255, 255, 230);"
-        "font-weight: bold;"
-        "}"
-        
-        "QComboBox:hover {"
-        "background-color: rgba(60, 60, 65, 255);"
-        "border-color: rgba(255, 255, 255, 80);"
-        "}"
-
-        "QComboBox:on {"
-        "background-color: rgba(30, 30, 35, 255);"
-        "border-color: rgba(255, 255, 255, 100);"
-        "}"
-
-        "QComboBox::drop-down {"
-        "subcontrol-origin: padding;"
-        "subcontrol-position: top right;"
-        "width: 30px;"
-        "border-left-width: 0px;"
-        "border-top-right-radius: 15px;"
-        "border-bottom-right-radius: 15px;"
-        "background: transparent;"
-        "}"
-        
-        "QComboBox QAbstractItemView {"
-        "background-color: rgb(35, 35, 40);"
-        "color: rgba(255, 255, 255, 200);"
-        "border: 1px solid rgba(80, 80, 80, 255);"
-        "selection-background-color: rgba(80, 80, 90, 255);"
-        "selection-color: white;"
-        "outline: 0;"
-        "border-radius: 8px;"
-        "padding: 4px;"
-        "}";
-
     if (ui.orientation_cbb) {
-        ui.orientation_cbb->setStyleSheet(darkComboBoxStyle);
+        UiTheme::field(ui.orientation_cbb);
         ui.orientation_cbb->setView(new QListView());
     }
 }
@@ -733,6 +439,17 @@ bool DataManager::addImage(std::string filePath)
         return false;
     }
 
+    return insertImageRow(newImage);
+}
+
+bool DataManager::addWorkspaceImage(vtkImageData* data, QString name, QString age, QString sourceLabel, QString orientation)
+{
+    if (!data || !data->GetScalarPointer() || data->GetNumberOfScalarComponents()!=1) return false;
+    return insertImageRow(new Image(data,name.toStdString(),age.toStdString(),sourceLabel.toStdString(),orientation.toStdString()));
+}
+
+bool DataManager::insertImageRow(Image* newImage)
+{
     newImage->createActors(m_lut2d, m_ctf3d, m_pwf3d);
     m_images.push_back(newImage);
 
@@ -801,6 +518,7 @@ bool DataManager::deleteImage(int index)
     Image* img = m_images[index];
 
     if (m_currentVisualImageIndex == index) {
+        ui.measure_btn->setChecked(false);
         m_currentVisualImageIndex = -1;
         clearImageOverlays();
         emit signalDeleteImage(img);
@@ -890,13 +608,13 @@ bool DataManager::exportImage(int index, std::string savePath)
     std::string ext = vtksys::SystemTools::GetFilenameLastExtension(savePath);
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
-    if (ext == ".nii" || ext == ".nii.gz") {
+    if (ext == ".nii" || QString::fromStdString(savePath).endsWith(".nii.gz", Qt::CaseInsensitive)) {
         vtkSmartPointer<vtkNIFTIImageWriter> writer = vtkSmartPointer<vtkNIFTIImageWriter>::New();
         writer->SetFileName(savePath.c_str());
         writer->SetInputData(imageData);
         writer->SetQFac(m_images[index]->getSpacing()[2] < 0 ? -1 : 1);
         writer->Write();
-        return true;
+        return writer->GetErrorCode() == vtkErrorCode::NoError;
     }
     else if (ext == ".mhd" || ext == ".mha") {
         vtkSmartPointer<vtkMetaImageWriter> writer = vtkSmartPointer<vtkMetaImageWriter>::New();
@@ -924,7 +642,7 @@ void DataManager::onAddImage()
             this,
             tr("Open Image File"),
             QStandardPaths::writableLocation(QStandardPaths::DesktopLocation),
-            tr("Medical Images (*.dcm *.nii *.nii.gz *.nrrd *.mhd)")
+            tr("Medical Images (*.dcm *.nii *.nii.gz *.nrrd *.mhd *.mha)")
         );
     }
 
@@ -965,16 +683,17 @@ void DataManager::onExportImage()
         return;
     }
 
-    QString savePath = QFileDialog::getSaveFileName(
+    QString savePath = DataActionExports::choosePath(
         this,
         tr("Save Image"),
         QString::fromStdString(m_images[currentRow]->getName()),
-        tr("NIfTI Files (*.nii.gz);;NRRD Files (*.nrrd)")
+        {{tr("Compressed NIfTI (*.nii.gz)"), "nii.gz"}, {tr("NIfTI (*.nii)"), "nii"}}
     );
 
     if (!savePath.isEmpty()) {
         if (exportImage(currentRow, savePath.toStdString())) {
-            QMessageBox::information(this, "Success", "Image exported successfully.");
+            QMessageBox::information(this, "Success",
+                "Image voxels exported. This is not a round-trip copy of source metadata or spatial transforms.");
         } else {
             QMessageBox::critical(this, "Error", "Failed to export image.");
         }
@@ -1047,6 +766,23 @@ bool DataManager::add3Dmodel(std::string filePath, std::string orientation_sign)
         newMesh->setColor(c);
     }
 
+    return insertMeshRow(newMesh);
+}
+
+bool DataManager::addWorkspaceMesh(vtkPolyData* data, QString name, QString sourceLabel, QString orientation,
+                                   double color[3], double opacity, bool visible)
+{
+    if (!data || !data->GetNumberOfPoints()) return false;
+    auto* mesh = new Model3D(data,name.toStdString(),sourceLabel.toStdString(),orientation.toStdString());
+    mesh->setColor(color); mesh->setOpacity(opacity); mesh->setVisible(visible);
+    return insertMeshRow(mesh);
+}
+
+bool DataManager::insertMeshRow(Model3D* newMesh)
+{
+    const auto filePath=newMesh->getPath();
+    const auto* rgb=newMesh->getColor();
+    const double r=rgb[0], g=rgb[1], b=rgb[2];
     newMesh->createActor();
     m_meshes.push_back(newMesh);
 
@@ -1076,18 +812,15 @@ bool DataManager::add3Dmodel(std::string filePath, std::string orientation_sign)
     visBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     bool isVis = newMesh->getVisible();
     
-    // Use the style definitions from your code.
-    QString visStyle = "QPushButton { image: url(:/DataManager/visible.png); border: none; }";
-    QString unvisStyle = "QPushButton { image: url(:/DataManager/unvisible.png); border: none; }";
 
-    visBtn->setStyleSheet(isVis ? visStyle : unvisStyle);
+    UiTheme::visibility(visBtn, isVis);
 
     connect(visBtn, &QPushButton::clicked, [=]() {
         bool currentState = newMesh->getVisible();
         bool newState = !currentState;
         newMesh->setVisible(newState);
         
-        visBtn->setStyleSheet(newState ? visStyle : unvisStyle);
+        UiTheme::visibility(visBtn, newState);
         
         emit signalUpdateViews();
     });
@@ -1105,6 +838,7 @@ bool DataManager::add3Dmodel(std::string filePath, std::string orientation_sign)
     opLayout->setAlignment(Qt::AlignCenter);
     
     QSlider* slider = new QSlider(Qt::Horizontal);
+    slider->setStyleSheet(UiTheme::rails());
     slider->setRange(0, 100);
     slider->setValue(static_cast<int>(newMesh->getOpacity() * 100));
     slider->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -1129,9 +863,7 @@ bool DataManager::add3Dmodel(std::string filePath, std::string orientation_sign)
 
     QPushButton* colorBtn = new QPushButton();
     colorBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    QString colorStyle = QString("background-color: rgb(%1, %2, %3); border: 1px solid gray; border-radius: 4px;")
-        .arg(r * 255).arg(g * 255).arg(b * 255);
-    colorBtn->setStyleSheet(colorStyle);
+    UiTheme::swatch(colorBtn, QColor::fromRgbF(r, g, b));
 
     connect(colorBtn, &QPushButton::clicked, [=]() {
         const double* init_c = newMesh->getColor();
@@ -1142,8 +874,7 @@ bool DataManager::add3Dmodel(std::string filePath, std::string orientation_sign)
         if (newColor.isValid()) {
             double rgb[3] = { newColor.redF(), newColor.greenF(), newColor.blueF() };
             newMesh->setColor(rgb);
-            QString newStyle = QString("background-color: %1; border: 1px solid gray; border-radius: 4px;").arg(newColor.name());
-            colorBtn->setStyleSheet(newStyle);
+            UiTheme::swatch(colorBtn, newColor);
         }
         emit signalUpdateViews();
         });
@@ -1162,6 +893,7 @@ bool DataManager::add3Dmodel(std::string filePath, std::string orientation_sign)
     toolLayout->setAlignment(Qt::AlignCenter);
 
     QComboBox* toolCbb = new QComboBox();
+    UiTheme::field(toolCbb, UiTheme::Family::Cell);
     toolCbb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     
     // 1. Add the default option None (index 0).
@@ -1246,29 +978,25 @@ bool DataManager::export3Dmodel(int index, std::string savePath)
         vtkSmartPointer<vtkSTLWriter> writer = vtkSmartPointer<vtkSTLWriter>::New();
         writer->SetFileName(savePath.c_str());
         writer->SetInputData(polyData);
-        writer->Write();
-        return true;
+        return writer->Write() != 0;
     }
     else if (ext == ".obj") {
         vtkSmartPointer<vtkOBJWriter> writer = vtkSmartPointer<vtkOBJWriter>::New();
         writer->SetFileName(savePath.c_str());
         writer->SetInputData(polyData);
-        writer->Write();
-        return true;
+        return writer->Write() != 0;
     }
     else if (ext == ".ply") {
         vtkSmartPointer<vtkPLYWriter> writer = vtkSmartPointer<vtkPLYWriter>::New();
         writer->SetFileName(savePath.c_str());
         writer->SetInputData(polyData);
-        writer->Write();
-        return true;
+        return writer->Write() != 0;
     }
     else if (ext == ".vtk") {
         vtkSmartPointer<vtkPolyDataWriter> writer = vtkSmartPointer<vtkPolyDataWriter>::New();
         writer->SetFileName(savePath.c_str());
         writer->SetInputData(polyData);
-        writer->Write();
-        return true;
+        return writer->Write() != 0;
     }
 
     return false;
@@ -1317,11 +1045,12 @@ void DataManager::onExport3Dmodel()
         return;
     }
 
-    QString savePath = QFileDialog::getSaveFileName(
+    QString savePath = DataActionExports::choosePath(
         this,
         tr("Save 3D Model"),
-        QString::fromStdString(m_meshes[currentRow]->getName()),
-        tr("STL Files (*.stl);;OBJ Files (*.obj);;PLY Files (*.ply);;VTK Files (*.vtk)")
+        QFileInfo(QString::fromStdString(m_meshes[currentRow]->getName())).completeBaseName(),
+        {{tr("STL Files (*.stl)"), "stl"}, {tr("OBJ Files (*.obj)"), "obj"},
+         {tr("PLY Files (*.ply)"), "ply"}, {tr("VTK Files (*.vtk)"), "vtk"}}
     );
 
     if (!savePath.isEmpty()) {
@@ -1340,6 +1069,7 @@ bool DataManager::addLandmark(double* coordinates, std::string name, std::string
     if (coordinates == nullptr) {
         coordinates = defaultCoords;
     }
+    if (!std::all_of(coordinates, coordinates + 3, [](double v) { return std::isfinite(v); })) return false;
 
     if (name.empty()) {
         name = "Manually add";
@@ -1378,6 +1108,24 @@ bool DataManager::addLandmark(double* coordinates, std::string name, std::string
     double c[3] = { r, g, b };
     newLandmark->setColor(c);
 
+    return insertLandmarkRow(newLandmark);
+}
+
+bool DataManager::addWorkspaceLandmark(const double world[3], QString group, QString orientation,
+                                       double color[3], double opacity, bool visible, double radius)
+{
+    auto* lm=new Landmark(nullptr,group.toStdString(),orientation.toStdString());
+    lm->setCoordinates(world); lm->setColor(color); lm->setRadius(radius);
+    lm->setOpacity(opacity); lm->setVisible(visible);
+    // Do not parse the table's rounded coordinate label back into geometry.
+    const QSignalBlocker block(ui.landmark_tw);
+    return insertLandmarkRow(lm);
+}
+
+bool DataManager::insertLandmarkRow(Landmark* newLandmark)
+{
+    const auto* rgb=newLandmark->getColor();
+    const double r=rgb[0], g=rgb[1], b=rgb[2], initRadius=newLandmark->getRadius();
     m_landmarks.push_back(newLandmark);
 
     int row = ui.landmark_tw->rowCount();
@@ -1397,7 +1145,11 @@ bool DataManager::addLandmark(double* coordinates, std::string name, std::string
     QTableWidgetItem* scalarItem = new QTableWidgetItem(coordStr);
     scalarItem->setTextAlignment(Qt::AlignCenter);
     scalarItem->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled | Qt::ItemIsEditable);
-    ui.landmark_tw->setItem(row, 1, scalarItem);
+    {
+        // Installing the rounded display text is not a coordinate edit.
+        const QSignalBlocker block(ui.landmark_tw);
+        ui.landmark_tw->setItem(row, 1, scalarItem);
+    }
 
     // Column 2: Color (Widget)
     QWidget* colorContainer = new QWidget();
@@ -1408,9 +1160,7 @@ bool DataManager::addLandmark(double* coordinates, std::string name, std::string
 
     QPushButton* colorBtn = new QPushButton();
     colorBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    QString colorStyle = QString("background-color: rgb(%1, %2, %3); border: 1px solid gray; border-radius: 4px;")
-        .arg(r * 255).arg(g * 255).arg(b * 255);
-    colorBtn->setStyleSheet(colorStyle);
+    UiTheme::swatch(colorBtn, QColor::fromRgbF(r, g, b));
 
     connect(colorBtn, &QPushButton::clicked, [=]() {
         const double* init_c = newLandmark->getColor();
@@ -1420,7 +1170,7 @@ bool DataManager::addLandmark(double* coordinates, std::string name, std::string
         if (newColor.isValid()) {
             double rgb[3] = { newColor.redF(), newColor.greenF(), newColor.blueF() };
             newLandmark->setColor(rgb);
-            colorBtn->setStyleSheet(QString("background-color: %1; border: 1px solid gray; border-radius: 4px;").arg(newColor.name()));
+            UiTheme::swatch(colorBtn, newColor);
             emit signalUpdateViews();
         }
     });
@@ -1436,16 +1186,13 @@ bool DataManager::addLandmark(double* coordinates, std::string name, std::string
     
     QPushButton* visBtn = new QPushButton();
     visBtn->setFlat(true);
-    visBtn->setFixedSize(24, 24);
     bool isVis = newLandmark->getVisible();
-    QString visStyle = "QPushButton { image: url(:/DataManager/visible.png); border: none; }";
-    QString unvisStyle = "QPushButton { image: url(:/DataManager/unvisible.png); border: none; }";
-    visBtn->setStyleSheet(isVis ? visStyle : unvisStyle);
+    UiTheme::visibility(visBtn, isVis);
 
     connect(visBtn, &QPushButton::clicked, [=]() {
         bool currentState = newLandmark->getVisible();
         newLandmark->setVisible(!currentState);
-        visBtn->setStyleSheet(!currentState ? visStyle : unvisStyle);
+        UiTheme::visibility(visBtn, !currentState);
         emit signalUpdateViews();
     });
     visLayout->addWidget(visBtn);
@@ -1459,6 +1206,7 @@ bool DataManager::addLandmark(double* coordinates, std::string name, std::string
     opLayout->setAlignment(Qt::AlignCenter);
     
     QSlider* slider = new QSlider(Qt::Horizontal);
+    slider->setStyleSheet(UiTheme::rails());
     slider->setRange(0, 100);
     slider->setValue(static_cast<int>(newLandmark->getOpacity() * 100));
     slider->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -1478,6 +1226,7 @@ bool DataManager::addLandmark(double* coordinates, std::string name, std::string
     radLayout->setAlignment(Qt::AlignCenter);
 
     QDoubleSpinBox* radSpinBox = new QDoubleSpinBox();
+    UiTheme::field(radSpinBox, UiTheme::Family::Cell);
     radSpinBox->setRange(0.1, 100.0);
     radSpinBox->setSingleStep(0.5);
     radSpinBox->setValue(initRadius);
@@ -1501,6 +1250,7 @@ bool DataManager::addLandmark(double* coordinates, std::string name, std::string
     toolLayout->setAlignment(Qt::AlignCenter);
 
     QComboBox* toolCbb = new QComboBox();
+    UiTheme::field(toolCbb, UiTheme::Family::Cell);
     toolCbb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     
     toolCbb->addItem("None"); 
@@ -1609,8 +1359,10 @@ bool DataManager::exportLandmark(std::string savePath)
     std::string ext = vtksys::SystemTools::GetFilenameLastExtension(savePath);
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
+    if (ext == ".vtk")
+        return DataActionExports::writeLandmarkVertices(QString::fromStdString(savePath), m_landmarks);
     if (ext == ".json") {
-        QFile file(QString::fromStdString(savePath));
+        QSaveFile file(QString::fromStdString(savePath));
         if (file.open(QIODevice::WriteOnly)) {
             
             QMap<QString, QJsonArray> groupedPoints;
@@ -1643,9 +1395,8 @@ bool DataManager::exportLandmark(std::string savePath)
             rootObj.insert("Landmark", landmarkData);
 
             QJsonDocument doc(rootObj);
-            file.write(doc.toJson(QJsonDocument::Indented)); 
-            file.close();
-            return true;
+            const auto bytes = doc.toJson(QJsonDocument::Indented);
+            return file.write(bytes) == bytes.size() && file.commit();
         }
     }
     
@@ -1662,11 +1413,11 @@ void DataManager::onExportLandmark()
 
     QString defaultName = "All_Landmarks";
 
-    QString filePath = QFileDialog::getSaveFileName(
+    QString filePath = DataActionExports::choosePath(
         this,
         "Export All Landmarks",
         defaultName,
-        "JSON Files (*.json);;STL Files (*.stl);;VTK Files (*.vtk)"
+        {{"Landmark groups (*.json)", "json"}, {"VTK points in scene coordinates (*.vtk)", "vtk"}}
     );
 
     if (filePath.isEmpty()) {
@@ -1694,15 +1445,16 @@ void DataManager::onEditLandmark(QTableWidgetItem* item)
     Landmark* lm = m_landmarks[row];
 
     if (col == 0) {
-        lm->setPointset(item->text().toStdString());
+        const auto name = item->text().toStdString();
+        if (lm->getPointset() != name) {
+            lm->setPointset(name);
+            emit signalDataNamesChanged();
+        }
     }
     else if (col == 1) {
         QString text = item->text();
         text = text.replace("，", ",");
-        item->setText(text);
         QStringList parts = text.split(",");
-
-        bool isValid = false;
 
         if (parts.size() == 3) {
             bool ok1, ok2, ok3;
@@ -1714,21 +1466,13 @@ void DataManager::onEditLandmark(QTableWidgetItem* item)
                 double coords[3] = {x, y, z};
                 lm->setCoordinates(coords);
                 emit signalUpdateViews();
-                isValid = true;
             }
         }
 
-        if (!isValid) {
-            const double* oldCoords = lm->getCoordinates();
-            QString oldText = QString("%1, %2, %3")
-                .arg(oldCoords[0], 0, 'f', 2)
-                .arg(oldCoords[1], 0, 'f', 2)
-                .arg(oldCoords[2], 0, 'f', 2);
-
-            ui.landmark_tw->blockSignals(true);
-            item->setText(oldText);
-            ui.landmark_tw->blockSignals(false);
-        }
+        const double* coords = lm->getCoordinates();
+        const QSignalBlocker block(ui.landmark_tw);
+        item->setText(QString("%1, %2, %3").arg(coords[0], 0, 'f', 2)
+                      .arg(coords[1], 0, 'f', 2).arg(coords[2], 0, 'f', 2));
     }
 }
 
@@ -1820,16 +1564,13 @@ bool DataManager::addTool(QString path)
     
     QPushButton* visBtn = new QPushButton();
     visBtn->setFlat(true);
-    visBtn->setFixedSize(24, 24);
     
-    QString visStyle = "QPushButton { image: url(:/DataManager/visible.png); border: none; }";
-    QString unvisStyle = "QPushButton { image: url(:/DataManager/unvisible.png); border: none; }";
-    visBtn->setStyleSheet(newTool->getVisible() ? visStyle : unvisStyle);
+    UiTheme::visibility(visBtn, newTool->getVisible());
 
     connect(visBtn, &QPushButton::clicked, [=]() {
         newTool->changeVisible();
         bool currentState = newTool->getVisible();
-        visBtn->setStyleSheet(currentState ? visStyle : unvisStyle);
+        UiTheme::visibility(visBtn, currentState);
         emit signalUpdateViews();
     });
     visLayout->addWidget(visBtn);
@@ -1845,6 +1586,7 @@ bool DataManager::addTool(QString path)
     opLayout->setAlignment(Qt::AlignCenter);
     
     QSlider* slider = new QSlider(Qt::Horizontal);
+    slider->setStyleSheet(UiTheme::rails());
     slider->setRange(0, 100);
     slider->setValue(static_cast<int>(newTool->getOpacity() * 100));
     slider->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -1870,9 +1612,7 @@ bool DataManager::addTool(QString path)
     
     double c[3];
     newTool->getColor(c);
-    QString colorStyle = QString("background-color: rgb(%1, %2, %3); border: 1px solid gray; border-radius: 4px;")
-        .arg(c[0] * 255).arg(c[1] * 255).arg(c[2] * 255);
-    colorBtn->setStyleSheet(colorStyle);
+    UiTheme::swatch(colorBtn, QColor::fromRgbF(c[0], c[1], c[2]));
 
     connect(colorBtn, &QPushButton::clicked, [=]() {
         double currentC[3];
@@ -1883,7 +1623,7 @@ bool DataManager::addTool(QString path)
         if (newColor.isValid()) {
             double rgb[3] = { newColor.redF(), newColor.greenF(), newColor.blueF() };
             newTool->setColor(rgb);
-            colorBtn->setStyleSheet(QString("background-color: %1; border: 1px solid gray; border-radius: 4px;").arg(newColor.name()));
+            UiTheme::swatch(colorBtn, newColor);
             emit signalUpdateViews();
         }
     });
@@ -1900,6 +1640,7 @@ bool DataManager::addTool(QString path)
     radLayout->setAlignment(Qt::AlignCenter);
 
     QDoubleSpinBox* radSpinBox = new QDoubleSpinBox();
+    UiTheme::field(radSpinBox, UiTheme::Family::Cell);
     radSpinBox->setRange(0.1, 100.0);
     radSpinBox->setSingleStep(0.1);
     radSpinBox->setValue(initRadius);
@@ -1924,6 +1665,7 @@ bool DataManager::addTool(QString path)
     lenLayout->setAlignment(Qt::AlignCenter);
 
     QDoubleSpinBox* lenSpinBox = new QDoubleSpinBox();
+    UiTheme::field(lenSpinBox, UiTheme::Family::Cell);
     lenSpinBox->setRange(1.0, 500.0);
     lenSpinBox->setSingleStep(1.0);
     lenSpinBox->setValue(initLength);
@@ -1947,6 +1689,7 @@ bool DataManager::addTool(QString path)
     dirLayout->setAlignment(Qt::AlignCenter);
 
     QComboBox* dirCombo = new QComboBox();
+    UiTheme::field(dirCombo, UiTheme::Family::Cell);
     dirCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); // ComboBox usually has a fixed height vertically.
     
     QStringList directions;
@@ -2113,7 +1856,7 @@ bool DataManager::exportTool(std::string savePath)
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 
     if (ext == ".json") {
-        QFile file(QString::fromStdString(savePath));
+        QSaveFile file(QString::fromStdString(savePath));
         if (file.open(QIODevice::WriteOnly)) {
             QJsonObject rootObj;
             QJsonArray toolsArray;
@@ -2152,9 +1895,8 @@ bool DataManager::exportTool(std::string savePath)
             rootObj["tools"] = toolsArray;
 
             QJsonDocument doc(rootObj);
-            file.write(doc.toJson(QJsonDocument::Indented));
-            file.close();
-            return true;
+            const auto bytes = doc.toJson(QJsonDocument::Indented);
+            return file.write(bytes) == bytes.size() && file.commit();
         }
     }
     return false;
@@ -2168,11 +1910,11 @@ void DataManager::onExportTool()
     }
 
     QString defaultName = "Tools_Config";
-    QString filePath = QFileDialog::getSaveFileName(
+    QString filePath = DataActionExports::choosePath(
         this,
         "Export Tools",
         defaultName,
-        "JSON Files (*.json)"
+        {{"JSON Files (*.json)", "json"}}
     );
 
     if (filePath.isEmpty()) {
@@ -2191,6 +1933,7 @@ void DataManager::onExportTool()
 
 bool DataManager::setOmniTransform(QString name, Eigen::Matrix4d value)
 {
+    if (!value.allFinite()) return false;
     for (int i = 0; i < m_transforms.size(); ++i) {
         if (m_transforms[i]->getName() == name) {
             m_transforms[i]->setValue(value);
@@ -2207,6 +1950,7 @@ bool DataManager::setOmniTransform(QString name, Eigen::Matrix4d value)
 
             QTableWidgetItem* item = ui.transform_tw->item(i, 1);
             if (item) {
+                const QSignalBlocker block(ui.transform_tw);
                 item->setText(matStr);
                 item->setToolTip(matStr.replace("; ", "\n"));
             }
@@ -2221,6 +1965,7 @@ bool DataManager::setOmniTransform(QString name, Eigen::Matrix4d value)
 
 bool DataManager::addOmniTransform(QString name, Eigen::Matrix4d value)
 {
+    if (!value.allFinite()) return false;
     if (name.isEmpty()) {
         name = QString("Transform-%1").arg(m_transforms.size() + 1);
     }
@@ -2267,7 +2012,10 @@ bool DataManager::addOmniTransform(QString name, Eigen::Matrix4d value)
     valueItem->setTextAlignment(Qt::AlignCenter);
     valueItem->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled | Qt::ItemIsEditable);
     valueItem->setToolTip(matStr.replace("; ", "\n"));
-    ui.transform_tw->setItem(row, 1, valueItem);
+    {
+        const QSignalBlocker block(ui.transform_tw);
+        ui.transform_tw->setItem(row, 1, valueItem);
+    }
 
     ui.transform_tw->resizeColumnsToContents();
 
@@ -2289,11 +2037,10 @@ bool DataManager::deleteOmniTransform(int index)
     if (index < 0 || index >= m_transforms.size()) return false;
 
     OmniTransform* t = m_transforms[index];
-    emit signalDeleteOmniTransform(t);
-    ui.transform_tw->removeRow(index);
-
-    delete t;
     m_transforms.erase(m_transforms.begin() + index);
+    ui.transform_tw->removeRow(index);
+    emit signalDeleteOmniTransform(t);
+    delete t;
 
     emit signalUpdateViews();
     return true;
@@ -2320,14 +2067,14 @@ bool DataManager::exportOmniTransform(std::string savePath)
 {
     if (m_transforms.empty()) return false;
 
-    QFile file(QString::fromStdString(savePath));
+    QSaveFile file(QString::fromStdString(savePath));
     if (!file.open(QIODevice::WriteOnly)) return false;
 
     QJsonObject transformData;
 
     for (const auto* t : m_transforms) {
         QJsonArray matrixRows;
-        Eigen::Matrix4d mat = t->getValue();
+        const auto& mat = t->getValueRef();
 
         for (int i = 0; i < 4; ++i) {
             QJsonArray rowArr;
@@ -2343,9 +2090,8 @@ bool DataManager::exportOmniTransform(std::string savePath)
     rootObj.insert("Transform", transformData);
 
     QJsonDocument doc(rootObj);
-    file.write(doc.toJson(QJsonDocument::Indented));
-    file.close();
-    return true;
+    const auto bytes = doc.toJson(QJsonDocument::Indented);
+    return file.write(bytes) == bytes.size() && file.commit();
 }
 
 void DataManager::onExportOmniTransform()
@@ -2356,11 +2102,11 @@ void DataManager::onExportOmniTransform()
     }
 
     QString defaultName = "All_Transforms";
-    QString filePath = QFileDialog::getSaveFileName(
+    QString filePath = DataActionExports::choosePath(
         this,
         "Export All Transforms",
         defaultName,
-        "JSON Files (*.json)"
+        {{"JSON Files (*.json)", "json"}}
     );
 
     if (filePath.isEmpty()) return;
@@ -2384,7 +2130,17 @@ void DataManager::onEditOmniTransform(QTableWidgetItem* item)
     OmniTransform* t = m_transforms[row];
 
     if (col == 0) {
-        t->setName(item->text());
+        const QString name = item->text();
+        if (t->getName() == name) return;
+        if (name.trimmed().isEmpty() || std::any_of(m_transforms.begin(), m_transforms.end(),
+                [&](const OmniTransform* other) { return other != t && other->getName() == name; })) {
+            const QSignalBlocker block(ui.transform_tw);
+            item->setText(t->getName());
+            printInfo("Transform names must be non-empty and unique.");
+            return;
+        }
+        t->setName(name);
+        emit signalDataNamesChanged();
     }
     else if (col == 1) {
         QString text = item->text();
@@ -2398,7 +2154,7 @@ void DataManager::onEditOmniTransform(QTableWidgetItem* item)
             bool ok = true;
             for (int i = 0; i < 16; ++i) {
                 double val = parts[i].toDouble(&ok);
-                if (!ok) break;
+                if (!ok || !std::isfinite(val)) { ok = false; break; }
                 mat(i / 4, i % 4) = val;
             }
 
@@ -2568,16 +2324,7 @@ void DataManager::onTop3DColorBtnClicked()
     if (color.isValid()) {
         m_top3DColor = color;
 
-        QString style = ui.color3D_btn_top->styleSheet();
-        QString newProp = QString("background-color: %1;").arg(color.name());
-        QRegularExpression re("background-color\\s*:\\s*[^;]+;?", QRegularExpression::CaseInsensitiveOption);
-
-        if (style.contains(re)) {
-            style.replace(re, newProp);
-        } else {
-            style += QString(" QPushButton { %1 }").arg(newProp);
-        }
-        ui.color3D_btn_top->setStyleSheet(style);
+        UiTheme::swatch(ui.color3D_btn_top, color);
 
         emit color3DChanged(m_top3DColor, m_bottom3DColor);
     }
@@ -2589,16 +2336,7 @@ void DataManager::onBottom3DColorBtnClicked()
     if (color.isValid()) {
         m_bottom3DColor = color;
 
-        QString style = ui.color3D_btn_bot->styleSheet();
-        QString newProp = QString("background-color: %1;").arg(color.name());
-        QRegularExpression re("background-color\\s*:\\s*[^;]+;?", QRegularExpression::CaseInsensitiveOption);
-
-        if (style.contains(re)) {
-            style.replace(re, newProp);
-        } else {
-            style += QString(" QPushButton { %1 }").arg(newProp);
-        }
-        ui.color3D_btn_bot->setStyleSheet(style);
+        UiTheme::swatch(ui.color3D_btn_bot, color);
 
         emit color3DChanged(m_top3DColor, m_bottom3DColor);
     }
@@ -2643,6 +2381,30 @@ void DataManager::updateProperty()
 }
 
 
+QJsonArray DataManager::workspaceVolumeProfile() const
+{
+    QJsonArray a{m_volOpacity};
+    for (const auto& rgb : m_volColors) for (double value : rgb) a.append(value);
+    return a;
+}
+
+void DataManager::restoreWorkspaceVolumeProfile(const QJsonArray& profile)
+{
+    if (profile.size()!=10 || profile==workspaceVolumeProfile()) return;
+    for (const auto& v : profile) if (!v.isDouble() || !(v.toDouble()>=0 && v.toDouble()<=1)) return;
+    m_volOpacity=profile[0].toDouble();
+    int i=1; for (auto& rgb : m_volColors) for (double& value : rgb) value=profile[i++].toDouble();
+    m_appliedVolumeRange={1,0}; // An inverted range cannot be a valid applied window.
+    updateProperty();
+}
+
+bool DataManager::activateWorkspaceImage(int row)
+{
+    if (row < 0 || row >= static_cast<int>(m_images.size()) || !ui.image_tw->item(row,0)) return false;
+    onImageTableDoubleClicked(ui.image_tw->item(row,0));
+    return m_currentVisualImageIndex == row;
+}
+
 void DataManager::onImageTableDoubleClicked(QTableWidgetItem* item)
 {
     if (!item) return;
@@ -2659,6 +2421,7 @@ void DataManager::onImageTableDoubleClicked(QTableWidgetItem* item)
 
     if (row >= 0 && row < m_images.size()) {
         const int previous = m_currentVisualImageIndex;
+        if (previous >= 0) ui.measure_btn->setChecked(false);
         m_currentVisualImageIndex = row;
         emit signalAddImage(m_images[row], row, previous);
         if (m_thresholdActive) updateThresholdMask();
@@ -2676,39 +2439,26 @@ void DataManager::onVolumeCboxChanged(bool state)
 // ============================================================
 void DataManager::onMeasureToggled(bool checked)
 {
+    m_measureStart.reset();
     emit signalMeasureToggled(checked);
 }
 
 void DataManager::receiveMeasurePoint(double x, double y, double z)
 {
-    // This is called by OmniNav when a right-click is picked in the 3D view.
-    // DataManager only logs the result — the actors are managed by OmniNav.
-    static int measureSign = 0;
-    static double pos0[3] = {0, 0, 0};
-    static double pos1[3] = {0, 0, 0};
-
-    if (measureSign == 0) {
-        pos0[0] = x; pos0[1] = y; pos0[2] = z;
-    } else {
-        pos1[0] = x; pos1[1] = y; pos1[2] = z;
-    }
-    measureSign = (measureSign + 1) % 2;
-
-    // When both points are set, calculate and display distance.
-    double dx = pos1[0] - pos0[0];
-    double dy = pos1[1] - pos0[1];
-    double dz = pos1[2] - pos0[2];
-    double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-
+    if (!ui.measure_btn->isChecked() || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return;
     printInfo(QString("Point %1: [%2, %3, %4]")
-              .arg(measureSign == 0 ? "B" : "A")
+              .arg(m_measureStart ? "B" : "A")
               .arg(x, 0, 'f', 2)
               .arg(y, 0, 'f', 2)
               .arg(z, 0, 'f', 2));
 
-    if (measureSign == 0) {
-        printInfo(QString("Distance: %1 mm").arg(dist, 0, 'f', 3));
+    if (!m_measureStart) {
+        m_measureStart = std::array<double, 3>{x, y, z};
+        return;
     }
+    const auto start = *m_measureStart;
+    m_measureStart.reset();
+    printInfo(QString("Distance: %1 scene units").arg(std::hypot(x-start[0], y-start[1], z-start[2]), 0, 'f', 3));
 }
 
 // ============================================================
@@ -2728,11 +2478,56 @@ void DataManager::onVolumeCalculation()
         return;
     }
 
-    double volume = GeometryUtils::volumeOfMesh(mesh->getPolydata());
-    printInfo(QString("Volume of \"%1\": %2 mm%3")
+    auto surface = mesh->getPolydata();
+    if (surface->GetNumberOfVerts() || surface->GetNumberOfLines() ||
+        !(surface->GetNumberOfPolys() || surface->GetNumberOfStrips())) {
+        printInfo("Volume: select a polygon surface, not points or lines.");
+        return;
+    }
+    for (vtkIdType i = 0; i < surface->GetNumberOfPoints(); ++i) {
+        double p[3];
+        surface->GetPoint(i, p);
+        if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) {
+            printInfo("Volume: the surface contains non-finite coordinates. No volume reported.");
+            return;
+        }
+    }
+    vtkNew<vtkTriangleFilter> triangles;
+    triangles->SetInputData(surface);
+    vtkNew<vtkFeatureEdges> edges;
+    edges->SetInputConnection(triangles->GetOutputPort());
+    edges->BoundaryEdgesOn();
+    edges->NonManifoldEdgesOn();
+    edges->FeatureEdgesOff();
+    edges->ManifoldEdgesOff();
+    edges->Update();
+    if (edges->GetOutput()->GetNumberOfCells() || !triangles->GetOutput()->GetNumberOfPolys()) {
+        printInfo("Volume: the selected mesh is empty, open, or has non-manifold edges. No volume reported.");
+        return;
+    }
+    vtkNew<vtkPolyDataConnectivityFilter> regions;
+    regions->SetInputConnection(triangles->GetOutputPort());
+    regions->SetExtractionModeToAllRegions();
+    regions->Update();
+    if (regions->GetNumberOfExtractedRegions() != 1) {
+        printInfo("Volume: multiple shells; cavity or overlap semantics are unknown. No volume reported.");
+        return;
+    }
+    vtkNew<vtkPolyDataNormals> oriented;
+    oriented->SetInputConnection(triangles->GetOutputPort());
+    oriented->ConsistencyOn();
+    oriented->SplittingOff();
+    oriented->ComputeCellNormalsOn();
+    oriented->ComputePointNormalsOff();
+    oriented->Update();
+    const double volume = GeometryUtils::volumeOfMesh(oriented->GetOutput());
+    if (!std::isfinite(volume) || volume <= 0) {
+        printInfo("Volume: could not estimate a positive finite volume.");
+        return;
+    }
+    printInfo(QString("Mesh volume estimate for \"%1\": %2 model units cubed (assumes no self-intersections).")
               .arg(QString::fromStdString(mesh->getName()))
-              .arg(volume, 0, 'f', 3)
-              .arg(QChar(0x00B3))); // Unicode superscript 3
+              .arg(volume, 0, 'g', 9));
 }
 
 // ============================================================
@@ -2762,6 +2557,11 @@ void DataManager::importFiles(const QString& specificType)
         return;
     }
 
+    importSelectedFile(fileName);
+}
+
+void DataManager::importSelectedFile(const QString& fileName)
+{
     QFileInfo fileInfo(fileName);
     QString extension = fileInfo.suffix().toLower();
     std::string stdPath = fileName.toStdString();
@@ -2809,9 +2609,8 @@ void DataManager::importFiles(const QString& specificType)
 
 bool DataManager::isDicomDirectory(const QDir& dir)
 {
-    QStringList nameFilters;
-    nameFilters << "*.dcm" << "*.DCM" << "*.ima" << "*.IMA";
-    return !dir.entryInfoList(nameFilters, QDir::Files).isEmpty();
+    static const QStringList filters{"*.dcm", "*.DCM", "*.ima", "*.IMA"};
+    return QDirIterator(dir.path(), filters, QDir::Files).hasNext();
 }
 
 void DataManager::scanDirectory(const QDir& dir, QStringList& images, QStringList& models,
@@ -3008,6 +2807,13 @@ void DataManager::importFolder()
 
 void DataManager::onThresholdToggled(bool checked)
 {
+    if (checked && (m_currentVisualImageIndex < 0 || m_currentVisualImageIndex >= static_cast<int>(m_images.size())
+                    || !m_images[m_currentVisualImageIndex]->getImageData())) {
+        const QSignalBlocker block(ui.threshold_btn);
+        ui.threshold_btn->setChecked(false);
+        printInfo("Threshold: double-click an image row to display it first.");
+        return;
+    }
     m_thresholdActive = checked;
 
     if (checked) {
@@ -3017,7 +2823,7 @@ void DataManager::onThresholdToggled(bool checked)
         // Exit threshold mode: ask user whether to reconstruct
         QMessageBox::StandardButton reply = QMessageBox::question(
             this, "Threshold Segmentation",
-            QString("Reconstruct 3D mesh?\n\nHU range: [%1, %2]")
+            QString("Reconstruct 3D mesh?\n\nImage intensity range: [%1, %2]")
                 .arg(m_lower3Dvalue).arg(m_upper3Dvalue),
             QMessageBox::Yes | QMessageBox::No);
 
@@ -3053,17 +2859,13 @@ void DataManager::onThresholdToggled(bool checked)
 
         vtkPolyData* output = marchingCubes->GetOutput();
         if (!output || output->GetNumberOfPoints() == 0) {
-            printInfo("Threshold segmentation produced empty mesh (HU range: " +
+            printInfo("Threshold segmentation produced empty mesh (image intensity range: " +
                       QString::number(m_lower3Dvalue) + " ~ " + QString::number(m_upper3Dvalue) + ").");
             return;
         }
 
-        // Deep copy polydata (filter output becomes invalid when filter is destroyed)
-        vtkSmartPointer<vtkPolyData> polyCopy = vtkSmartPointer<vtkPolyData>::New();
-        polyCopy->DeepCopy(output);
-
         Model3D* newMesh = new Model3D();
-        newMesh->setPolydata(polyCopy);
+        newMesh->setPolydata(output);
         newMesh->setName("Threshold_" + std::to_string(m_lower3Dvalue) + "_" + std::to_string(m_upper3Dvalue));
 
         // Set color from config
@@ -3104,12 +2906,10 @@ void DataManager::onThresholdToggled(bool checked)
         QPushButton* visBtn = new QPushButton();
         visBtn->setFlat(true);
         visBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        QString visStyle = "QPushButton { image: url(:/DataManager/visible.png); border: none; }";
-        QString unvisStyle = "QPushButton { image: url(:/DataManager/unvisible.png); border: none; }";
-        visBtn->setStyleSheet(newMesh->getVisible() ? visStyle : unvisStyle);
+        UiTheme::visibility(visBtn, newMesh->getVisible());
         connect(visBtn, &QPushButton::clicked, [=]() {
             newMesh->setVisible(!newMesh->getVisible());
-            visBtn->setStyleSheet(newMesh->getVisible() ? visStyle : unvisStyle);
+            UiTheme::visibility(visBtn, newMesh->getVisible());
             emit signalUpdateViews();
         });
         visLayout->addWidget(visBtn);
@@ -3122,6 +2922,7 @@ void DataManager::onThresholdToggled(bool checked)
         opLayout->setContentsMargins(4, 0, 4, 0);
         opLayout->setAlignment(Qt::AlignCenter);
         QSlider* slider = new QSlider(Qt::Horizontal);
+        slider->setStyleSheet(UiTheme::rails());
         slider->setRange(0, 100);
         slider->setValue(static_cast<int>(newMesh->getOpacity() * 100));
         slider->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -3140,9 +2941,7 @@ void DataManager::onThresholdToggled(bool checked)
         colorLayout->setAlignment(Qt::AlignCenter);
         QPushButton* colorBtn = new QPushButton();
         colorBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        QString colorStyle = QString("background-color: rgb(%1, %2, %3); border: 1px solid gray; border-radius: 4px;")
-            .arg(r * 255).arg(g * 255).arg(b * 255);
-        colorBtn->setStyleSheet(colorStyle);
+        UiTheme::swatch(colorBtn, QColor::fromRgbF(r, g, b));
         connect(colorBtn, &QPushButton::clicked, [=]() {
             const double* init_c = newMesh->getColor();
             QColor initColor = QColor::fromRgbF(init_c[0], init_c[1], init_c[2]);
@@ -3150,7 +2949,7 @@ void DataManager::onThresholdToggled(bool checked)
             if (newColor.isValid()) {
                 double rgb[3] = { newColor.redF(), newColor.greenF(), newColor.blueF() };
                 newMesh->setColor(rgb);
-                colorBtn->setStyleSheet(QString("background-color: %1; border: 1px solid gray; border-radius: 4px;").arg(newColor.name()));
+                UiTheme::swatch(colorBtn, newColor);
             }
             emit signalUpdateViews();
         });
@@ -3164,6 +2963,7 @@ void DataManager::onThresholdToggled(bool checked)
         toolLayout->setContentsMargins(2, 0, 2, 0);
         toolLayout->setAlignment(Qt::AlignCenter);
         QComboBox* toolCbb = new QComboBox();
+        UiTheme::field(toolCbb, UiTheme::Family::Cell);
         toolCbb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         toolCbb->addItem("None");
         for (const auto& tool : m_tools) {
@@ -3179,7 +2979,7 @@ void DataManager::onThresholdToggled(bool checked)
         ui.mesh_tw->setItem(row, 5, orientItem);
 
         emit signalAddMesh(newMesh);
-        printInfo("Threshold mesh created: HU [" +
+        printInfo("Threshold mesh created: image intensity [" +
                   QString::number(m_lower3Dvalue) + ", " +
                   QString::number(m_upper3Dvalue) + "] " +
                   QString::number(output->GetNumberOfPoints()) + " points");
@@ -3275,7 +3075,8 @@ void DataManager::onPaintToggled(bool checked)
     if (checked) {
         // Initialize labelmap with same dimensions as current image
         if (m_currentVisualImageIndex < 0 || m_currentVisualImageIndex >= (int)m_images.size()) {
-            printInfo("No image loaded for painting.");
+            printInfo("Paint: double-click an image row to display it first.");
+            const QSignalBlocker block(ui.paint_btn);
             ui.paint_btn->setChecked(false);
             m_paintActive = false;
             return;
@@ -3285,6 +3086,7 @@ void DataManager::onPaintToggled(bool checked)
         vtkImageData* imageData = img->getImageData();
         if (!imageData) {
             printInfo("Image data is empty.");
+            const QSignalBlocker block(ui.paint_btn);
             ui.paint_btn->setChecked(false);
             m_paintActive = false;
             return;
@@ -3303,7 +3105,7 @@ void DataManager::onPaintToggled(bool checked)
         m_paintLabelmap->SetSpacing(spacing);
         m_paintLabelmap->AllocateScalars(VTK_UNSIGNED_CHAR, 1);
         memset(m_paintLabelmap->GetScalarPointer(), 0,
-               (extent[1] - extent[0] + 1) * (extent[3] - extent[2] + 1) * (extent[5] - extent[4] + 1));
+               static_cast<size_t>(m_paintLabelmap->GetNumberOfPoints()));
 
         // Create LUT for paint overlay (semi-transparent red)
         m_paintLut = vtkSmartPointer<vtkLookupTable>::New();
@@ -3344,6 +3146,11 @@ void DataManager::onPaintToggled(bool checked)
 
         emit signalPaintToggled(false);
 
+        // The renderer has removed these actors. Their reslicers still own the mask.
+        for (auto& actor : m_paintOverlayActors) actor = nullptr;
+        for (auto& colors : m_paintColorMap) colors = nullptr;
+        m_paintLut = nullptr;
+
         if (reply != QMessageBox::Yes) {
             printInfo("Paint discarded.");
             m_paintLabelmap = nullptr;
@@ -3369,11 +3176,8 @@ void DataManager::onPaintToggled(bool checked)
             return;
         }
 
-        vtkSmartPointer<vtkPolyData> polyCopy = vtkSmartPointer<vtkPolyData>::New();
-        polyCopy->DeepCopy(output);
-
         Model3D* newMesh = new Model3D();
-        newMesh->setPolydata(polyCopy);
+        newMesh->setPolydata(output);
         newMesh->setName("Paint_Mesh");
 
         QJsonObject dmConfig = m_config["DataManager"].toObject();
@@ -3412,12 +3216,10 @@ void DataManager::onPaintToggled(bool checked)
         QPushButton* visBtn = new QPushButton();
         visBtn->setFlat(true);
         visBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        QString visStyle = "QPushButton { image: url(:/DataManager/visible.png); border: none; }";
-        QString unvisStyle = "QPushButton { image: url(:/DataManager/unvisible.png); border: none; }";
-        visBtn->setStyleSheet(newMesh->getVisible() ? visStyle : unvisStyle);
+        UiTheme::visibility(visBtn, newMesh->getVisible());
         connect(visBtn, &QPushButton::clicked, [=]() {
             newMesh->setVisible(!newMesh->getVisible());
-            visBtn->setStyleSheet(newMesh->getVisible() ? visStyle : unvisStyle);
+            UiTheme::visibility(visBtn, newMesh->getVisible());
             emit signalUpdateViews();
         });
         visLayout->addWidget(visBtn);
@@ -3429,6 +3231,7 @@ void DataManager::onPaintToggled(bool checked)
         opLayout->setContentsMargins(4, 0, 4, 0);
         opLayout->setAlignment(Qt::AlignCenter);
         QSlider* slider = new QSlider(Qt::Horizontal);
+        slider->setStyleSheet(UiTheme::rails());
         slider->setRange(0, 100);
         slider->setValue(static_cast<int>(newMesh->getOpacity() * 100));
         slider->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -3446,9 +3249,7 @@ void DataManager::onPaintToggled(bool checked)
         colorLayout->setAlignment(Qt::AlignCenter);
         QPushButton* colorBtn = new QPushButton();
         colorBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        QString colorStyle = QString("background-color: rgb(%1, %2, %3); border: 1px solid gray; border-radius: 4px;")
-            .arg(r * 255).arg(g * 255).arg(b * 255);
-        colorBtn->setStyleSheet(colorStyle);
+        UiTheme::swatch(colorBtn, QColor::fromRgbF(r, g, b));
         connect(colorBtn, &QPushButton::clicked, [=]() {
             const double* init_c = newMesh->getColor();
             QColor initColor = QColor::fromRgbF(init_c[0], init_c[1], init_c[2]);
@@ -3456,7 +3257,7 @@ void DataManager::onPaintToggled(bool checked)
             if (newColor.isValid()) {
                 double rgb[3] = { newColor.redF(), newColor.greenF(), newColor.blueF() };
                 newMesh->setColor(rgb);
-                colorBtn->setStyleSheet(QString("background-color: %1; border: 1px solid gray; border-radius: 4px;").arg(newColor.name()));
+                UiTheme::swatch(colorBtn, newColor);
             }
             emit signalUpdateViews();
         });
@@ -3469,6 +3270,7 @@ void DataManager::onPaintToggled(bool checked)
         toolLayout->setContentsMargins(2, 0, 2, 0);
         toolLayout->setAlignment(Qt::AlignCenter);
         QComboBox* toolCbb = new QComboBox();
+        UiTheme::field(toolCbb, UiTheme::Family::Cell);
         toolCbb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         toolCbb->addItem("None");
         for (const auto& tool : m_tools) {
@@ -3487,6 +3289,33 @@ void DataManager::onPaintToggled(bool checked)
 
         m_paintLabelmap = nullptr;
     }
+}
+
+bool DataManager::paintSliceHit(int viewerIndex, const vtkProp* pickedProp, const double mapperPosition[3])
+{
+    if (!m_paintActive || !m_paintLabelmap || !pickedProp || !mapperPosition ||
+        m_currentVisualImageIndex < 0 || m_currentVisualImageIndex >= static_cast<int>(m_images.size())) return false;
+    const int slice = viewerIndex == 0 ? 0 : viewerIndex == 2 ? 1 : viewerIndex == 3 ? 2 : -1;
+    if (slice < 0) return false;
+    const auto* image = m_images[m_currentVisualImageIndex];
+    const auto actors = image->getActors();
+    const auto& reslices = image->getReslices();
+    if (viewerIndex >= static_cast<int>(actors.size()) || actors[viewerIndex].GetPointer() != pickedProp ||
+        slice >= static_cast<int>(reslices.size()) || !reslices[slice] || !reslices[slice]->GetResliceAxes()) return false;
+
+    // The mapper reports physical coordinates in the displayed 2D slice, not the input volume.
+    const double uv[4]{mapperPosition[0], mapperPosition[1], 0, 1};
+    double world[4];
+    reslices[slice]->GetResliceAxes()->MultiplyPoint(uv, world);
+    const auto* extent = m_paintLabelmap->GetExtent();
+    const auto* origin = m_paintLabelmap->GetOrigin();
+    const auto* spacing = m_paintLabelmap->GetSpacing();
+    for (int d = 0; d < 3; ++d) {
+        const double voxel = (world[d] - origin[d]) / spacing[d];
+        if (!std::isfinite(voxel) || voxel < extent[2*d] - 0.5 || voxel >= extent[2*d+1] + 0.5) return false;
+    }
+    paintAtPosition(viewerIndex, world);
+    return true;
 }
 
 void DataManager::paintAtPosition(int, double worldPos[3])
@@ -3510,29 +3339,38 @@ void DataManager::paintAtPosition(int, double worldPos[3])
         voxelIdx[d] = static_cast<int>((worldPos[d] - origin[d]) / spacing[d] + 0.5);
     }
 
-    // Paint a sphere of voxels
-    int r = m_brushRadius;
+    // Each Y/Z row crosses the same integer sphere in one contiguous X span.
+    const int r = m_brushRadius;
+    const int* maskExtent = m_paintLabelmap->GetExtent();
+    for (int d = 0; d < 3; ++d) {
+        extent[2*d] = std::max(extent[2*d], maskExtent[2*d]);
+        extent[2*d+1] = std::min(extent[2*d+1], maskExtent[2*d+1]);
+    }
+    auto* base = static_cast<unsigned char*>(m_paintLabelmap->GetScalarPointer());
+    if (!base) return;
+    vtkIdType stride[3];
+    m_paintLabelmap->GetIncrements(stride);
     bool changed = false;
     for (int dz = -r; dz <= r; ++dz) {
+        const vtkIdType z = static_cast<vtkIdType>(voxelIdx[2]) + dz;
+        if (z < extent[4] || z > extent[5]) continue;
         for (int dy = -r; dy <= r; ++dy) {
-            for (int dx = -r; dx <= r; ++dx) {
-                if (dx*dx + dy*dy + dz*dz > r*r) continue;
-
-                int ix = voxelIdx[0] + dx;
-                int iy = voxelIdx[1] + dy;
-                int iz = voxelIdx[2] + dz;
-
-                // Check bounds
-                if (ix < extent[0] || ix > extent[1]) continue;
-                if (iy < extent[2] || iy > extent[3]) continue;
-                if (iz < extent[4] || iz > extent[5]) continue;
-
-                unsigned char* ptr = static_cast<unsigned char*>(
-                    m_paintLabelmap->GetScalarPointer(ix, iy, iz));
-                if (ptr && *ptr != 1) {
-                    *ptr = 1;
-                    changed = true;
-                }
+            const vtkIdType y = static_cast<vtkIdType>(voxelIdx[1]) + dy;
+            const int remaining = r*r - dz*dz - dy*dy;
+            if (remaining < 0 || y < extent[2] || y > extent[3]) continue;
+            int half = r;
+            while (half*half > remaining) --half;
+            const vtkIdType cx = voxelIdx[0];
+            const auto left = std::max<vtkIdType>(extent[0], cx - half);
+            const auto right = std::min<vtkIdType>(extent[1], cx + half);
+            if (left > right) continue;
+            auto* first = base + ((z - maskExtent[4]) * stride[2] +
+                (y - maskExtent[2]) * stride[1] + (left - maskExtent[0]));
+            auto* end = first + (right - left + 1);
+            auto* unpainted = std::find_if(first, end, [](unsigned char v) { return v != 1; });
+            if (unpainted != end) {
+                std::fill(unpainted, end, static_cast<unsigned char>(1));
+                changed = true;
             }
         }
     }

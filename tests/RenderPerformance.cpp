@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -45,7 +46,14 @@
 #include <itkMetaDataObject.h>
 
 #include "OmniNav.h"
+#include "UiSurfaceAudit.h"
+#include "PurePerformanceAudit.h"
+#include "DataActionsAudit.h"
+#include "WorkspaceActionsAudit.h"
+#include "PaintGestureAudit.h"
+#include "UiTheme.h"
 #include "BufferedReader.h"
+#include "SystemCRC.h"
 #include "GeometryUtils.h"
 #include "IOUtility.h"
 #include "TcpConnection.h"
@@ -60,6 +68,33 @@ constexpr int kViews = 4;
 constexpr int kScrollSteps = 48;
 constexpr int kInputIntervalMs = 16;
 constexpr std::array<int, 3> kSliceViews = {0, 2, 3};
+
+// An unexpected importer/UI dialog must fail the offline audit, not wait for a user.
+class ControlAuditDialogs final : public QObject {
+public:
+    ControlAuditDialogs() : oldSetting(QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs)) {
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        qApp->installEventFilter(this);
+    }
+    ~ControlAuditDialogs() override {
+        qApp->removeEventFilter(this);
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, oldSetting);
+    }
+    bool seen = false;
+private:
+    bool eventFilter(QObject* object, QEvent* event) override {
+        if (event->type() == QEvent::Show) {
+            if (auto* dialog = qobject_cast<QDialog*>(object)) {
+                dialog->setAttribute(Qt::WA_DontShowOnScreen);
+                seen = true;
+                std::fprintf(stderr, "unexpected_ui_dialog=%s\n", qPrintable(dialog->windowTitle()));
+                QTimer::singleShot(0, dialog, &QDialog::reject);
+            }
+        }
+        return false;
+    }
+    bool oldSetting;
+};
 
 void drainEvents(int ms)
 {
@@ -197,6 +232,19 @@ bool verifyTransport()
         (!peer->flush() && peer->bytesToWrite() != 0)) return false;
     BufferedReader reader(&client);
     if (!reader.readBytes(4) || reader.get_uint32() != 0xF2345678u) return false;
+    SystemCRC crc;
+    QByteArray frame(65535, '\0');
+    for (int i = 0; i < frame.size(); ++i) frame[i] = static_cast<char>(i % 251);
+    if (peer->write(frame) != frame.size() || (!peer->flush() && peer->bytesToWrite() != 0) ||
+        !reader.readBytes(31) || !reader.readBytes(frame.size() - 31)) return false;
+    const auto sum = static_cast<uint16_t>(crc.calculateCRC16(frame.constData(), frame.size()));
+    if (!reader.matchesCRC16(crc, 4, 65535, sum) ||
+        reader.matchesCRC16(crc, 4, 65535, sum ^ 1) ||
+        reader.matchesCRC16(crc, 5, 65535, sum) ||
+        !reader.matchesCRC16(crc, 65539, 0, 0)) return false;
+    frame[65534] = static_cast<char>(frame.at(65534) ^ 1);
+    if (reader.matchesCRC16(crc, 4, 65535,
+        static_cast<uint16_t>(crc.calculateCRC16(frame.constData(), frame.size())))) return false;
     peer->disconnectFromHost();
     if (reader.readBytes(1)) return false;
     client.disconnect();
@@ -516,6 +564,7 @@ int main(int argc, char** argv)
     vtkOutputWindow::SetInstance(diagnostics);
     CameraWarnings cameraWarnings(diagnostics);
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+    QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
     auto format = QVTKOpenGLNativeWidget::defaultFormat();
     format.setProfile(QSurfaceFormat::CoreProfile);
     format.setVersion(3, 2);
@@ -524,6 +573,8 @@ int main(int argc, char** argv)
     format.setSamples(0);
     QSurfaceFormat::setDefaultFormat(format);
     QApplication app(argc, argv);
+    UiTheme::install(app);
+    if (app.arguments().contains("--verify-data-actions")) return verifyDataActions() ? 0 : 24;
     if (app.arguments().contains("--verify-geometry")) {
         const bool passed = verifyGeometry();
         std::printf("geometry_input_checks=%d\n", passed);
@@ -546,14 +597,20 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    const auto args = app.arguments();
+    std::optional<ControlAuditDialogs> auditDialogs;
+    if (args.contains("--verify-controls")) auditDialogs.emplace();
     Stats stats;
     QTemporaryDir dir;
     if (!makeFixtures(dir)) return 2;
     OmniNav window;
     window.resize(1280, 840);
     window.setAttribute(Qt::WA_ShowWithoutActivating);
+    if (qEnvironmentVariableIsSet("OMNINAV_QA_HIDDEN")) window.setAttribute(Qt::WA_DontShowOnScreen);
     window.show();
     drainEvents(400);
+    if (args.contains("--verify-workspace")) return verifyWorkspaceActions(window, dir) ? 0 : 25;
+    if (args.contains("--verify-paint-input")) return verifyPaintGestures(window) ? 0 : 26;
     auto manager = window.getModule<DataManager>();
     if (!manager || !manager->addImage(dir.filePath("synthetic.mha").toStdString())) {
         return 3;
@@ -562,11 +619,25 @@ int main(int argc, char** argv)
                                   Q_ARG(QTableWidgetItem*, manager->getUi().image_tw->item(0, 0)))) {
         return 4;
     }
+    if (args.contains("--verify-pure")) {
+        return verifyPurePerformance(*manager, dir) ? 0 : 23;
+    }
     if (!manager->add3Dmodel(dir.filePath("synthetic.stl").toStdString(), "IJK")) return 5;
     if (!QMetaObject::invokeMethod(&window, "onChangeVolumeVisualState", Q_ARG(bool, false))) {
         return 6;
     }
     drainEvents(400);
+    if (auditDialogs) {
+        // All three CT slices and the STL are now displayed; the volume cannot occlude the STL.
+        const bool passed = verifyUiSurfaces(window, *manager) && !auditDialogs->seen;
+        std::printf("ui_controls_checks=%d\n", passed);
+        if (!passed) return 22;
+        auditDialogs.reset();
+        // A controls-only invocation must not enter the later interactive paint-discard test.
+        if (!args.contains("--verify") && !args.contains("--verify-next") &&
+            !args.contains("--verify-camera") && !args.contains("--verify-ownership") &&
+            !args.contains("--probe-volume")) return 0;
+    }
     if (app.arguments().contains("--probe-volume")) {
         QMetaObject::invokeMethod(&window, "onChangeVolumeVisualState", Q_ARG(bool, true));
         drainEvents(250);
@@ -740,6 +811,7 @@ int main(int argc, char** argv)
         }
     });
     if (!QMetaObject::invokeMethod(manager.get(), "onPaintToggled", Q_ARG(bool, false))) return 15;
+    if (manager->getPaintOverlayActor(0)) return 19;
     drainEvents(250);
     reset(stats);
     if (!QMetaObject::invokeMethod(manager.get(), "onImageTableDoubleClicked",

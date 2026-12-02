@@ -1,5 +1,21 @@
-﻿#include "OmniNav.h"
+﻿#include "UiTheme.h"
+#include "OmniNav.h"
+#include "WorkspaceActions.h"
+#include "ModuleShortcuts.h"
+#include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFormLayout>
+#include <QGridLayout>
+#include <QScopedValueRollback>
+#include <optional>
+#include <QStandardPaths>
+#include <QSpinBox>
+#include <QColorDialog>
 #include <QCloseEvent>
+#include <QMouseEvent>
+#include <QApplication>
+#include <functional>
+#include <vtkPropCollection.h>
 #include <QMessageBox>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -13,6 +29,9 @@
 #include <QCoreApplication>
 #include "DataManager.h"
 #include "PunctureRobot.h"
+#ifdef OMNINAV_ENABLE_COM_EFFECTOR
+#include "ComEndEffectorWorkspace.h"
+#endif
 #include "OpticalNavigation.h"
 #include "Tool.h"
 #include "ElectromagneticNavigation.h"
@@ -57,24 +76,11 @@ void OmniNav::init()
     const QColor topColor = QColor::fromRgbF(top[0], top[1], top[2]);
     const QColor botColor = QColor::fromRgbF(bottom[0], bottom[1], bottom[2]);
 
-    auto updateBtnColor = [](QPushButton* btn, const QString& colorName) {
-        QString style = btn->styleSheet();
-        QString newProp = QString("background-color: %1;").arg(colorName);
-        QRegularExpression re("background-color\\s*:\\s*[^;]+;?", QRegularExpression::CaseInsensitiveOption);
-        
-        if (style.contains(re)) {
-            style.replace(re, newProp);
-        } else {
-            style += QString(" QPushButton { %1 }").arg(newProp);
-        }
-        btn->setStyleSheet(style);
-    };
-
     dataManager->setTop3DColor(topColor);
     dataManager->setBottom3DColor(botColor);
 
-    updateBtnColor(dataManager->getUi().color3D_btn_top, topColor.name());
-    updateBtnColor(dataManager->getUi().color3D_btn_bot, botColor.name());
+    UiTheme::swatch(dataManager->getUi().color3D_btn_top, topColor);
+    UiTheme::swatch(dataManager->getUi().color3D_btn_bot, botColor);
 
     on3DColorChanged(topColor, botColor);
 }
@@ -157,9 +163,27 @@ bool OmniNav::isDoubleClick(int viewIndex)
 
 void OmniNav::createActions()
 {
+#ifdef OMNINAV_ENABLE_COM_EFFECTOR
+    if (auto robot = getModule<PunctureRobot>()) {
+        m_comGuard = new ComEndEffectorHostGuard(robot->controlPages(), this, ui.modules_cbb,
+            {ui.file_btn, ui.folder_btn, ui.save_btn, ui.setting_btn}, oper_vis_hsplitter, whole_vsplitter);
+    }
+#endif
     connect(ui.modules_cbb, &QComboBox::currentTextChanged, this, &OmniNav::onModuleSelectionChanged);
     connect(ui.file_btn, &QPushButton::clicked, this, &OmniNav::onOpenFiles);
     connect(ui.folder_btn, &QPushButton::clicked, this, &OmniNav::onOpenFolder);
+    ui.file_btn->setToolTip(tr("Open a workspace or import a data file"));
+    ui.save_btn->setAccessibleName(tr("Save workspace"));
+    ui.save_btn->setToolTip(tr("Save workspace: images, meshes, landmarks and display settings (no hardware)"));
+    ui.setting_btn->setAccessibleName(tr("Display settings"));
+    ui.setting_btn->setToolTip(tr("Display settings: layout, background and volume opacity"));
+    connect(ui.save_btn, &QPushButton::clicked, this, &OmniNav::chooseWorkspaceSave);
+    connect(ui.setting_btn, &QPushButton::clicked, this, &OmniNav::showDisplaySettings);
+    auto* opacity = m_uiDisplays[VIEW3D]->getUi().scrollbar;
+    opacity->setAccessibleName(tr("3D volume opacity"));
+    opacity->setRange(0, 100);
+    opacity->setValue(100);
+    bindOpacityVolume(nullptr);
 
     connect(m_uiDisplays[0]->getUi().scrollbar, &QSlider::valueChanged, this, [this](int value) { this->onUpdateSlice(0); });
     connect(m_uiDisplays[1]->getUi().scrollbar, &QSlider::valueChanged, this, &OmniNav::onUpdate3DOpacity);
@@ -226,25 +250,21 @@ void OmniNav::createActions()
             m_irens[i]->AddObserver(vtkCommand::LeftButtonPressEvent, callback);
         }
 
-        // Add paint mouse move handling for all 2D views (0, 2, 3)
-        if (i != 1) {
-            struct PaintClientData { OmniNav* self; int viewIdx; };
-            auto* paintData = new PaintClientData{this, i};
-            vtkNew<vtkCallbackCommand> paintCallback;
-            paintCallback->SetClientData(paintData);
-            paintCallback->SetClientDataDeleteCallback([](void* data) {
-                delete static_cast<PaintClientData*>(data);
-            });
-            paintCallback->SetCallback([](vtkObject* caller, unsigned long, void* clientData, void*){
-                auto* data = static_cast<PaintClientData*>(clientData);
-                data->self->handlePaintMouse(data->viewIdx, caller);
-            });
-            m_irens[i]->AddObserver(vtkCommand::MouseMoveEvent, paintCallback);
-        }
     }
 
     auto dataManager = getModule<DataManager>();
     if (dataManager) {
+        auto optical = getModule<OpticalNavigation>();
+        ModuleShortcuts::bind(dataManager->getUi().callibration_btn, ui.modules_cbb,
+            "OpticalNavigation", tr("Open optical tool calibration"),
+            optical ? optical->getUi().probe_cali_cbb : nullptr);
+        ModuleShortcuts::bind(dataManager->getUi().robotics_btn, ui.modules_cbb,
+            "PunctureRobot", tr("Open robot controls (no connection or motion)"));
+        connect(dataManager.get(), &DataManager::signalDataNamesChanged, this, [this] {
+            QScopedValueRollback<bool> quiet(m_quietSelectorRefresh, true);
+            onUpdateInfo2OpticalNavigation();
+            onUpdateInfo2PunctureRobot();
+        });
         connect(dataManager.get(), &DataManager::color3DChanged, this, &OmniNav::on3DColorChanged);
         connect(dataManager.get(), &DataManager::signalUpdateViews, this, [this]() {
             if (m_projectActive) syncContourAppearance();
@@ -256,7 +276,7 @@ void OmniNav::createActions()
             if (update3DSlicePlanes && m_slicePlanesActive) requestRender({VIEW3D});
         });
         connect(dataManager.get(), &DataManager::signalUpdateVolumeAppearance, this,
-                [this]() { requestRender({VIEW3D}); });
+                [this]() { applyVolumeOpacity(); requestRender({VIEW3D}); });
         connect(dataManager.get(), &DataManager::signalAddImage, this, &OmniNav::onAddImage);
         connect(dataManager.get(), &DataManager::signalDeleteImage, this, &OmniNav::onDeleteImage);
         connect(dataManager.get(), &DataManager::signalAddMesh, this, &OmniNav::onAddMesh);
@@ -279,6 +299,9 @@ void OmniNav::createActions()
 
     auto opticalNavigation = getModule<OpticalNavigation>();
     if (opticalNavigation) {
+        connect(opticalNavigation.get(), &OpticalNavigation::reqConnectDevice, this, &OmniNav::noteWorkspaceDeviceUse);
+        connect(opticalNavigation.get(), &OpticalNavigation::reqStartCollecting, this, &OmniNav::noteWorkspaceDeviceUse);
+        connect(opticalNavigation.get(), &OpticalNavigation::reqAddTools, this, &OmniNav::noteWorkspaceDeviceUse);
         connect(opticalNavigation.get(), &OpticalNavigation::signalAllToolsUpdated, this, &OmniNav::onUpdateNavigationInfo2DataManager);
         connect(opticalNavigation.get(), &OpticalNavigation::signalStopTracking, this, &OmniNav::onStopTracking);
         connect(opticalNavigation.get(), &OpticalNavigation::signalSamplingStatus, ui.visual_label, &QLabel::setText);
@@ -331,27 +354,22 @@ void OmniNav::createActions()
 
                 currentInputIndex++;
 
-                QString style = "";
                 double color[3] = {1.0, 0.0, 0.0}; 
 
                 if (currentInputIndex <= countN) {
                     color[0] = 0.0; color[1] = 1.0; color[2] = 0.0;
-                    style = "background-color: #00ff00";
                 } else if (currentInputIndex == countN + 1) {
                     color[0] = 1.0; color[1] = 1.0; color[2] = 0.0;
-                    style = "background-color: #ffff00";
-                } else {
-                    style = "background-color: #ff0000";
                 }
 
                 lm->setColor(color);
 
-                if (!style.isEmpty() && i < table->rowCount()) {
+                if (i < table->rowCount()) {
                     QWidget* container = table->cellWidget(i, 2);
                     if (container) {
                         QPushButton* btn = container->findChild<QPushButton*>();
                         if (btn) {
-                            btn->setStyleSheet(style + "; border: 1px solid gray; border-radius: 4px;");
+                            UiTheme::swatch(btn, QColor::fromRgbF(color[0], color[1], color[2]));
                         }
                     }
                 }
@@ -396,6 +414,19 @@ void OmniNav::createActions()
     }
 
     auto punctureRobot = getModule<PunctureRobot>();
+    if (punctureRobot) {
+        connect(punctureRobot.get(), &PunctureRobot::reqConnectRobot, this, &OmniNav::noteWorkspaceDeviceUse);
+        connect(punctureRobot.get(), &PunctureRobot::reqConnectEndEffector, this, &OmniNav::noteWorkspaceDeviceUse);
+        connect(punctureRobot.get(), &PunctureRobot::reqStartDynamicPuncture, this, &OmniNav::noteWorkspaceDeviceUse);
+#ifdef OMNINAV_ENABLE_COM_EFFECTOR
+        if (auto* pages=punctureRobot->controlPages()) {
+            if (auto* link=pages->findChild<QPushButton*>("comConnect"))
+                connect(link,&QPushButton::pressed,this,&OmniNav::noteWorkspaceDeviceUse);
+            else noteWorkspaceDeviceUse(); // Unknown bench UI: cannot certify an offline session.
+            connect(pages,&ComEndEffectorWorkspace::navigationLockChanged,this,[this](bool locked){ if(locked) noteWorkspaceDeviceUse(); });
+        }
+#endif
+    }
     if (punctureRobot && opticalNavigation && dataManager) 
     {
         connect(opticalNavigation.get(), &OpticalNavigation::signalAllToolsUpdated, punctureRobot.get(), &PunctureRobot::onToolsUpdated);
@@ -443,6 +474,9 @@ void OmniNav::createActions()
 
 void OmniNav::onModuleSelectionChanged(const QString &moduleName)
 {
+#ifdef OMNINAV_ENABLE_COM_EFFECTOR
+    if (m_comGuard && !m_comGuard->allowModule(moduleName)) return;
+#endif
     if (!m_Modules.contains(moduleName)) {
         return;
     }
@@ -466,11 +500,11 @@ void OmniNav::onModuleSelectionChanged(const QString &moduleName)
     }
 
     QLayout* layout = container->layout();
+    if (layout->count() == 1 && layout->itemAt(0)->widget() == newView) return;
     QLayoutItem* item;
     while ((item = layout->takeAt(0)) != nullptr) {
         if (item->widget()) {
-            item->widget()->setParent(nullptr); 
-            item->widget()->hide();         
+            item->widget()->hide();
         }
         delete item;
     }
@@ -482,10 +516,15 @@ void OmniNav::onModuleSelectionChanged(const QString &moduleName)
 
 void OmniNav::onOpenFiles()
 {
-    auto dataManager = getModule<DataManager>();
-    if (dataManager) {
-        dataManager->importFiles();
-    }
+    auto dm=getModule<DataManager>(); if(!dm) return;
+    const auto path=QFileDialog::getOpenFileName(this,tr("Open workspace or data file"),
+        QStandardPaths::writableLocation(QStandardPaths::DesktopLocation),
+        tr("Workspaces and data (*.omnw *.stl *.obj *.ply *.vtk *.vtp *.g *.json *.nii *.nii.gz *.nrrd *.mhd *.mha *.dcm *.rom *.txt);;OmniNav workspace (*.omnw);;All files (*)"));
+    if (path.isEmpty() || !ui.file_btn->isEnabled()) return;
+    if (!path.endsWith(".omnw",Qt::CaseInsensitive)) { dm->importSelectedFile(path); return; }
+    QString error;
+    if (!openWorkspace(path,error)) QMessageBox::warning(this,tr("Workspace not opened"),error);
+    else dm->printInfo(tr("Opened workspace: %1").arg(path));
 }
 
 void OmniNav::onOpenFolder()
@@ -496,6 +535,300 @@ void OmniNav::onOpenFolder()
     }
 }
 
+
+namespace {
+QString workspaceScope() {
+    return QObject::tr("Includes embedded image volumes, all meshes (including reconstructed meshes), "
+        "landmark groups and appearance, and viewer settings. May contain patient names and source labels. "
+        "Does not save original DICOM files, tools, named transforms, device links, commands or live sessions.");
+}
+QJsonArray numbers(const double* p, int n) {
+    QJsonArray a; for (int i=0;i<n;++i) a.append(p[i]); return a;
+}
+void unpack(const QJsonValue& value, double* out) {
+    auto a=value.toArray(); for (int i=0;i<a.size();++i) out[i]=a[i].toDouble();
+}
+QJsonArray matrixValues(vtkMatrix4x4* mat) {
+    QJsonArray a;
+    for(int r=0;r<4;++r) for(int c=0;c<4;++c) a.append(mat->GetElement(r,c));
+    return a;
+}
+void restoreMatrix(vtkActor* actor, QJsonArray a) {
+    vtkNew<vtkMatrix4x4> m; bool identity=true;
+    for(int r=0;r<4;++r) for(int c=0;c<4;++c) {
+        double v=a[4*r+c].toDouble(); m->SetElement(r,c,v); identity &= v==(r==c?1.:0.);
+    }
+    if (!identity) actor->SetUserMatrix(m);
+}
+QJsonArray colorState(const QColor& c) { return {c.redF(),c.greenF(),c.blueF()}; }
+QColor readColor(QJsonValue v) {
+    const auto a=v.toArray(); return QColor::fromRgbF(a[0].toDouble(),a[1].toDouble(),a[2].toDouble());
+}
+QJsonObject cameraState(vtkCamera* c) {
+    return {{"position",numbers(c->GetPosition(),3)},{"focus",numbers(c->GetFocalPoint(),3)},
+        {"up",numbers(c->GetViewUp(),3)},{"clip",numbers(c->GetClippingRange(),2)},
+        {"parallel",bool(c->GetParallelProjection())},{"scale",c->GetParallelScale()},{"angle",c->GetViewAngle()}};
+}
+void restoreCamera(vtkCamera* c,QJsonObject state) {
+    double p[3]; unpack(state["position"],p); c->SetPosition(p); unpack(state["focus"],p); c->SetFocalPoint(p);
+    unpack(state["up"],p); c->SetViewUp(p); unpack(state["clip"],p); c->SetClippingRange(p);
+    c->SetParallelProjection(state["parallel"].toBool()); c->SetParallelScale(state["scale"].toDouble());
+    c->SetViewAngle(state["angle"].toDouble());
+}
+}
+
+void OmniNav::bindOpacityVolume(vtkVolume* volume)
+{
+    if (m_opacityVolume && m_originalOpacity)
+        m_opacityVolume->GetProperty()->SetScalarOpacity(m_originalOpacity);
+    m_opacityVolume=volume;
+    m_originalOpacity=volume ? volume->GetProperty()->GetScalarOpacity() : nullptr;
+    auto* bar=m_uiDisplays[VIEW3D]->getUi().scrollbar;
+    bar->setEnabled(m_originalOpacity!=nullptr);
+    applyVolumeOpacity();
+}
+
+void OmniNav::applyVolumeOpacity()
+{
+    auto* bar=m_uiDisplays[VIEW3D]->getUi().scrollbar;
+    bar->setToolTip(m_originalOpacity ? tr("3D volume opacity: %1% of configured opacity").arg(bar->value())
+                                     : tr("3D volume opacity: display an image first"));
+    if (!m_originalOpacity || !m_opacityVolume) return;
+    auto* prop=m_opacityVolume->GetProperty();
+    if (bar->value()==100) { prop->SetScalarOpacity(m_originalOpacity); return; }
+    if (!m_scaledOpacity) m_scaledOpacity=vtkSmartPointer<vtkPiecewiseFunction>::New();
+    // Always scale the original nodes, not last frame's scaled opacity.
+    m_scaledOpacity->DeepCopy(m_originalOpacity);
+    for (int i=0;i<m_originalOpacity->GetSize();++i) {
+        double node[4]; m_originalOpacity->GetNodeValue(i,node);
+        node[1]*=bar->value()/100.0; m_scaledOpacity->SetNodeValue(i,node);
+    }
+    prop->SetScalarOpacity(m_scaledOpacity);
+}
+
+void OmniNav::setDisplayColors(const QColor& top,const QColor& bottom)
+{
+    if(auto dm=getModule<DataManager>()) {
+        dm->setTop3DColor(top); dm->setBottom3DColor(bottom);
+        UiTheme::swatch(dm->getUi().color3D_btn_top,top);
+        UiTheme::swatch(dm->getUi().color3D_btn_bot,bottom);
+    }
+    on3DColorChanged(top,bottom);
+}
+
+void OmniNav::showDisplaySettings()
+{
+    QDialog dialog(this); dialog.setObjectName("workspaceDisplaySettings"); dialog.setWindowTitle(tr("Display settings"));
+    auto* form=new QFormLayout(&dialog);
+    auto* choices=new QComboBox(&dialog); choices->setObjectName("workspaceLayout");
+    for(int i=0;i<ui.layout_cbb->count();++i) choices->addItem(ui.layout_cbb->itemIcon(i),ui.layout_cbb->itemText(i));
+    choices->setCurrentIndex(ui.layout_cbb->currentIndex()); form->addRow(tr("Viewer layout"),choices);
+    auto* renderer=m_renderers[VIEW3D].GetPointer();
+    auto color=[](const double* c){return QColor::fromRgbF(c[0],c[1],c[2]);};
+    QColor top=color(renderer->GetBackground2()),bottom=color(renderer->GetBackground());
+    auto addColor=[&](const QString& label,QColor& current){
+        auto* button=new QPushButton(&dialog);
+        auto refresh=[button](const QColor& c){button->setText(c.name()); UiTheme::swatch(button,c);};
+        refresh(current); form->addRow(label,button);
+        connect(button,&QPushButton::clicked,&dialog,[&current,&dialog,label,refresh]{
+            const auto c=QColorDialog::getColor(current,&dialog,label);
+            if(c.isValid()) {current=c; refresh(c);}
+        });
+    };
+    addColor(tr("3D background - top"),top); addColor(tr("3D background - bottom"),bottom);
+    auto* bar=m_uiDisplays[VIEW3D]->getUi().scrollbar;
+    auto* opacity=new QSpinBox(&dialog); opacity->setObjectName("workspaceOpacity");
+    opacity->setRange(0,100); opacity->setSuffix("%"); opacity->setValue(bar->value());
+    opacity->setEnabled(bar->isEnabled()); form->addRow(tr("3D volume opacity"),opacity);
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);
+    form->addRow(buttons);
+    connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    if(dialog.exec()!=QDialog::Accepted || !ui.setting_btn->isEnabled()) return;
+    ui.layout_cbb->setCurrentIndex(choices->currentIndex()); setDisplayColors(top,bottom);
+    if(bar->isEnabled()) bar->setValue(opacity->value());
+}
+
+void OmniNav::chooseWorkspaceSave()
+{
+    auto dm=getModule<DataManager>(); if(!dm) return;
+    QFileDialog dlg(this,tr("Save workspace"),QString(),tr("OmniNav workspace (*.omnw)"));
+    dlg.setAcceptMode(QFileDialog::AcceptSave); dlg.setDefaultSuffix("omnw");
+    dlg.setOption(QFileDialog::DontUseNativeDialog,true);
+    auto* scope=new QLabel(workspaceScope()+tr(" Excluded in this scene: %1 tool(s), %2 named transform(s).")
+        .arg(dm->getTools().size()).arg(dm->getOmniTransforms().size()),&dlg); scope->setWordWrap(true);
+    if(auto* grid=qobject_cast<QGridLayout*>(dlg.layout())) grid->addWidget(scope,grid->rowCount(),0,1,grid->columnCount());
+    if(dlg.exec()!=QDialog::Accepted || dlg.selectedFiles().isEmpty() || !ui.save_btn->isEnabled()) return;
+    auto path=dlg.selectedFiles().front();
+    if(!path.endsWith(".omnw",Qt::CaseInsensitive)) {
+        QMessageBox::warning(this,tr("Workspace not saved"),tr("Choose a filename ending in .omnw.")); return;
+    }
+    QString error; if(!saveWorkspace(path,error)) QMessageBox::warning(this,tr("Workspace not saved"),error);
+    else dm->printInfo(tr("Saved workspace: %1").arg(path));
+}
+
+
+bool OmniNav::saveWorkspace(const QString& path, QString& error)
+{
+    auto dm=getModule<DataManager>();
+    if (!dm || !ui.save_btn->isEnabled()) { error=tr("Workspace saving is unavailable."); return false; }
+    if (!path.endsWith(".omnw",Qt::CaseInsensitive)) { error=tr("A workspace filename must end in .omnw."); return false; }
+    if (dm->isPaintActive() || m_thresholdOverlayActive || m_measureActive) {
+        error=tr("Finish painting, threshold reconstruction or measurement before saving. No file was replaced."); return false;
+    }
+    WorkspaceActions::Scene scene;
+    auto& panel=dm->getUi();
+    QJsonArray images, meshes, points, cameras, slices, lines;
+    for (auto* img:dm->getImages()) {
+        auto* item=panel.image_tw->item(images.size(),0);
+        if (!img || !img->getImageData() || !item) {error=tr("An image or its table row is missing."); return false;}
+        QJsonArray actors;
+        for(const auto& actor:img->getActors()) {
+            if(!actor) {error=tr("An image has an incomplete display pipeline."); return false;}
+            actors.append(bool(actor->GetVisibility()));
+        }
+        QJsonArray axes;
+        for(const auto& reslice:img->getReslices()) {
+            if(!reslice || !reslice->GetResliceAxes()) {error=tr("Missing image slice geometry."); return false;}
+            axes.append(matrixValues(reslice->GetResliceAxes()));
+        }
+        images.append(QJsonObject{{"name",QString::fromStdString(img->getName())},{"age",QString::fromStdString(img->getAge())},{"axes",axes},
+            {"orientation",QString::fromStdString(img->getOrientation())},{"source",QString::fromStdString(img->getPath())},
+            {"checked",item->checkState()==Qt::Checked},{"actors",actors}});
+        scene.images.push_back(img->getImageData());
+    }
+    for (auto* mesh:dm->getMeshes()) {
+        if(!mesh || !mesh->getActor() || !mesh->getPolydata()) {error=tr("A model is missing geometry or an actor."); return false;}
+        meshes.append(QJsonObject{{"name",QString::fromStdString(mesh->getName())},{"source",QString::fromStdString(mesh->getPath())},
+            {"orientation",QString::fromStdString(mesh->getOrientation())},{"color",numbers(mesh->getColor(),3)},
+            {"visible",bool(mesh->getVisible())},{"opacity",mesh->getOpacity()},{"matrix",matrixValues(mesh->getActor()->GetMatrix())}});
+        scene.meshes.push_back(mesh->getPolydata());
+    }
+    for(auto* lm:dm->getLandmarks()) {
+        if(!lm || !lm->getActor()) {error=tr("A landmark is missing."); return false;}
+        points.append(QJsonObject{{"name",QString::fromStdString(lm->getPointset())},{"xyz",numbers(lm->getCoordinates(),3)},
+            {"orientation",QString::fromStdString(lm->getOrientation())},{"radius",lm->getRadius()},{"opacity",lm->getOpacity()},
+            {"color",numbers(lm->getColor(),3)},{"visible",bool(lm->getVisible())},{"matrix",matrixValues(lm->getActor()->GetMatrix())}});
+    }
+    for(int i=0;i<4;++i) cameras.append(cameraState(m_renderers[i]->GetActiveCamera()));
+    for(const auto& line:m_lineActors) {
+        if(!line) {error=tr("Missing crosshair geometry."); return false;}
+        lines.append(numbers(line->GetPosition(),3));
+    }
+    for(int i:{AXIAL,CORNAL,SAGITA}) slices.append(m_uiDisplays[i]->getUi().scrollbar->value());
+    int maximized=ALLWIN;
+    // Base embeds the child display inside a separate outer viewport.
+    if (m_viewMode!=ALLWIN) {
+        QWidget* boxes[]={ui.view_box0,ui.view_box1,ui.view_box2,ui.view_box3};
+        for(int i=0;i<4;++i) if(!boxes[i]->isHidden()) {maximized=i;break;}
+    }
+    QJsonObject display{{"active",dm->getCurrentVisualImageIndex()},{"selected",panel.image_tw->currentRow()},
+        {"opacity",m_uiDisplays[VIEW3D]->getUi().scrollbar->value()},{"volume",panel.volume_cbox->isChecked()},
+        {"orientation",panel.orientation_cbb->currentText()},{"crosshair",m_cross_line_sign},{"maxView",maximized},
+        {"contours",panel.project_btn->isChecked()},{"planes",panel.sliceplanes_btn->isChecked()},
+        {"layout",ui.layout_cbb->currentIndex()},{"levels",QJsonArray{dm->getLower2DValue(),dm->getUpper2DValue(),dm->getLower3DValue(),dm->getUpper3DValue()}},
+        {"top",colorState(dm->getTop3DColor())},{"bottom",colorState(dm->getBottom3DColor())},
+        {"profile",dm->workspaceVolumeProfile()},
+        {"slices",slices},{"cameras",cameras},{"center",numbers(m_lineCenter,3)},{"lines",lines}};
+    scene.manifest={{"version",1},{"images",images},{"meshes",meshes},{"landmarks",points},{"display",display}};
+    return WorkspaceActions::save(path,scene,error);
+}
+
+bool OmniNav::openWorkspace(const QString& path, QString& error)
+{
+    auto dm=getModule<DataManager>();
+    if (!dm || !ui.file_btn->isEnabled() || m_workspaceHardwareUsed) {
+        error=tr("Open a workspace in a fresh session before using device controls. No devices were disconnected."); return false;
+    }
+    if (!dm->getImages().empty() || !dm->getMeshes().empty() || !dm->getLandmarks().empty() ||
+        !dm->getTools().empty() || !dm->getOmniTransforms().empty() || dm->isPaintActive() || m_measureActive || m_thresholdOverlayActive) {
+        error=tr("Open in an empty scene. Existing work has not been changed."); return false;
+    }
+    WorkspaceActions::Scene s;
+    if(!WorkspaceActions::read(path,s,error)) return false;
+    const auto d=s.manifest["display"].toObject();
+    auto& panel=dm->getUi();
+    const auto levels=d["levels"].toArray();
+    QSpinBox* boxes[]={panel.lower2Dbox,panel.upper2Dbox,panel.lower3Dbox,panel.upper3Dbox};
+    for(int i=0;i<4;++i) if(levels[i].toInt()<boxes[i]->minimum() || levels[i].toInt()>boxes[i]->maximum()) {
+        error=tr("Saved intensity limits are unsupported by this configuration."); return false;
+    }
+    if(d["layout"].toInt()>=ui.layout_cbb->count() || d["lines"].toArray().size()!=m_lineActors.size() ||
+        panel.orientation_cbb->findText(d["orientation"].toString())<0) {
+        error=tr("Unsupported workspace display settings."); return false;
+    }
+    // No event pumping, dialogs, hardware slots, or reads from provenance paths during hydration.
+    // A registration failure can roll back only rows created here: the entry guard requires an empty scene.
+    auto rollback=[&] {
+        while(!dm->getLandmarks().empty()) dm->deleteLandmark(int(dm->getLandmarks().size())-1);
+        while(!dm->getMeshes().empty()) dm->delete3Dmodel(int(dm->getMeshes().size())-1);
+        while(!dm->getImages().empty()) dm->deleteImage(int(dm->getImages().size())-1);
+        error=tr("Cannot register a workspace item; no imported items were kept."); return false;
+    };
+    QScopedValueRollback<bool> restoring(m_quietSelectorRefresh,true);
+    const auto images=s.manifest["images"].toArray(), meshes=s.manifest["meshes"].toArray();
+    for(int i=0;i<images.size();++i) {
+        auto o=images[i].toObject();
+        if(!dm->addWorkspaceImage(s.images[i],o["name"].toString(),o["age"].toString(),o["source"].toString(),o["orientation"].toString())) return rollback();
+    }
+    for(int i=0;i<meshes.size();++i) {
+        auto o=meshes[i].toObject(); double color[3]; unpack(o["color"],color);
+        if(!dm->addWorkspaceMesh(s.meshes[i],o["name"].toString(),o["source"].toString(),o["orientation"].toString(),
+            color,o["opacity"].toDouble(),o["visible"].toBool())) return rollback();
+        restoreMatrix(dm->getMeshes().back()->getActor(),o["matrix"].toArray());
+    }
+    for(const auto& v:s.manifest["landmarks"].toArray()) {
+        auto o=v.toObject(); double world[3],color[3]; unpack(o["xyz"],world); unpack(o["color"],color);
+        if(!dm->addWorkspaceLandmark(world,o["name"].toString(),o["orientation"].toString(),color,o["opacity"].toDouble(),
+            o["visible"].toBool(),o["radius"].toDouble())) return rollback();
+        restoreMatrix(dm->getLandmarks().back()->getActor(),o["matrix"].toArray());
+    }
+    const int active=d["active"].toInt();
+    if(active>=0 && !dm->activateWorkspaceImage(active)) return rollback();
+    panel.orientation_cbb->setCurrentText(d["orientation"].toString());
+    for(int i=0;i<4;++i) boxes[i]->setValue(levels[i].toInt());
+    dm->restoreWorkspaceVolumeProfile(d["profile"].toArray());
+    auto slices=d["slices"].toArray();
+    if(active>=0) {
+        int n=0; for(int i:{AXIAL,CORNAL,SAGITA}) {
+            auto* bar=m_uiDisplays[i]->getUi().scrollbar;
+            const QSignalBlocker quiet(bar); bar->setValue(slices[n++].toInt());
+        }
+    }
+    // An untouched even-sized image can be centered between integer slice stops.
+    // Restore the actual axes and crosshair positions instead of reconstructing from the rails.
+    unpack(d["center"],m_lineCenter);
+    for(int i=0;i<m_lineActors.size();++i) {
+        double p[3]; unpack(d["lines"].toArray()[i],p); m_lineActors[i]->SetPosition(p);
+    }
+    panel.volume_cbox->setChecked(d["volume"].toBool());
+    m_uiDisplays[VIEW3D]->getUi().scrollbar->setValue(d["opacity"].toInt());
+    for(int i=0;i<images.size();++i) {
+        const auto o=images[i].toObject();
+        const QSignalBlocker block(panel.image_tw);
+        panel.image_tw->item(i,0)->setCheckState(o["checked"].toBool()?Qt::Checked:Qt::Unchecked);
+        const auto actors=dm->getImages()[i]->getActors(); auto flags=o["actors"].toArray();
+        for (int j=0;j<4;++j) actors[j]->SetVisibility(flags[j].toBool());
+        const auto& reslices=dm->getImages()[i]->getReslices();
+        const auto axes=o["axes"].toArray();
+        for(int j=0;j<3;++j) {
+            double values[16]; unpack(axes[j],values);
+            reslices[j]->GetResliceAxes()->DeepCopy(values);
+        }
+    }
+    const int selected=d["selected"].toInt();
+    if(selected>=0) panel.image_tw->selectRow(selected); else panel.image_tw->setCurrentCell(-1,-1);
+    dm->setCurrentImageIndex(selected);
+    while(m_cross_line_sign!=d["crosshair"].toInt()) onCrossLinesUpdate();
+    panel.project_btn->setChecked(d["contours"].toBool()); panel.sliceplanes_btn->setChecked(d["planes"].toBool());
+    setDisplayColors(readColor(d["top"]),readColor(d["bottom"]));
+    ui.layout_cbb->setCurrentIndex(d["layout"].toInt()); onLayoutChanged(ui.layout_cbb->currentIndex());
+    switch(d["maxView"].toInt()) {case 0:onZoomView0();break; case 1:onZoomView1();break;
+        case 2:onZoomView2();break; case 3:onZoomView3();break; default:break;}
+    const auto cameras=d["cameras"].toArray();
+    for(int i=0;i<4;++i) restoreCamera(m_renderers[i]->GetActiveCamera(),cameras[i].toObject());
+    updateViews(); return true;
+}
 
 void OmniNav::on3DColorChanged(QColor top, QColor bottom)
 {
@@ -549,6 +882,7 @@ void OmniNav::onAddImage(Image* dicom, int row, int last)
     }
 
     std::vector<vtkSmartPointer<vtkProp>> currentActors = dicom->getActors();
+    bindOpacityVolume(vtkVolume::SafeDownCast(currentActors[VIEW3D]));
     int viewOrder[] = {0, 2, 3, 1};
     
     double viewUp[4][3] = {
@@ -617,6 +951,7 @@ void OmniNav::onAddImage(Image* dicom, int row, int last)
 
 void OmniNav::onDeleteImage(Image* dicom)
 {
+    bindOpacityVolume(nullptr);
     const auto actors = dicom->getActors();
     for (size_t i = 0; i < actors.size() && i < static_cast<size_t>(m_renderers.size()); ++i) {
         m_renderers[static_cast<int>(i)]->RemoveViewProp(actors[i]);
@@ -784,7 +1119,9 @@ void OmniNav::onUpdateInfo2OpticalNavigation()
     auto dataManager = getModule<DataManager>();
     if (!dataManager || !opticalNavigation) return;
 
-    auto syncComboBox = [](QComboBox* cb, const QStringList& validNames, int fixedCount) {
+    auto syncComboBox = [this](QComboBox* cb, const QStringList& validNames, int fixedCount) {
+        std::optional<QSignalBlocker> quiet;
+        if (m_quietSelectorRefresh) quiet.emplace(cb);
         QString currentText = cb->currentText();
         for (const QString& name : validNames) {
             if (cb->findText(name) == -1) cb->addItem(name);
@@ -794,6 +1131,7 @@ void OmniNav::onUpdateInfo2OpticalNavigation()
         }
         int index = cb->findText(currentText);
         if (index != -1) cb->setCurrentIndex(index);
+        else if (m_quietSelectorRefresh) cb->setCurrentIndex(0);  // Never implicitly select a different target.
     };
 
     auto getNames = [](QTableWidget* table) {
@@ -827,7 +1165,9 @@ void OmniNav::onUpdateInfo2PunctureRobot()
     auto dataManager = getModule<DataManager>();
     if (!dataManager || !punctureRobot) return;
 
-    auto syncComboBox = [](QComboBox* cb, const QStringList& validNames, int fixedCount) {
+    auto syncComboBox = [this](QComboBox* cb, const QStringList& validNames, int fixedCount) {
+        std::optional<QSignalBlocker> quiet;
+        if (m_quietSelectorRefresh) quiet.emplace(cb);
         QString currentText = cb->currentText();
         for (const QString& name : validNames) {
             if (cb->findText(name) == -1) cb->addItem(name);
@@ -837,6 +1177,7 @@ void OmniNav::onUpdateInfo2PunctureRobot()
         }
         int index = cb->findText(currentText);
         if (index != -1) cb->setCurrentIndex(index);
+        else if (m_quietSelectorRefresh) cb->setCurrentIndex(0);  // Never implicitly select a different target.
     };
 
     auto getNames = [](QTableWidget* table) {
@@ -1073,7 +1414,7 @@ void OmniNav::onStopTracking()
     for (int i = 0; i < table->rowCount(); ++i) {
         QTableWidgetItem* nameItem = table->item(i, 0);
         if (nameItem) {
-            nameItem->setForeground(QBrush(Qt::black));
+            nameItem->setData(Qt::ForegroundRole, QVariant());
         }
 
         QTableWidgetItem* handleItem = table->item(i, 6);
@@ -1305,14 +1646,42 @@ void OmniNav::updateSlicePlanes()
 // ============================================================
 // Paint Tool: mouse handling in 2D views
 // ============================================================
+namespace {
+class PaintInputFilter final : public QObject {
+public:
+    explicit PaintInputFilter(std::function<bool(QObject*, QEvent*)> f) : filter(std::move(f)) {}
+private:
+    std::function<bool(QObject*, QEvent*)> filter;
+    bool eventFilter(QObject* target, QEvent* event) override { return filter(target, event); }
+};
+}
+
 void OmniNav::onPaintToggled(bool on)
 {
+    m_paintStrokeView = -1;
+    if (m_paintInput) qApp->removeEventFilter(m_paintInput.get());
+    for (auto& picker : m_paintPickers) picker = nullptr;
     // Paint overlay actors are managed by DataManager
     auto dataManager = getModule<DataManager>();
     if (!dataManager) return;
 
     auto contourRenderers = getContourRenderers();
     int rendererIdx[3] = { 0, 2, 3 };
+    const int row = dataManager->getCurrentVisualImageIndex();
+    if (on && row >= 0 && row < static_cast<int>(dataManager->getImages().size())) {
+        // Observe foreign releases/grab loss too, but only while the paint tool is enabled.
+        if (!m_paintInput) m_paintInput = std::make_unique<PaintInputFilter>(
+            [this](QObject* target, QEvent* e) { return filterPaintInput(target, e); });
+        qApp->installEventFilter(m_paintInput.get());
+        const auto actors = dataManager->getImages()[row]->getActors();
+        for (int view : rendererIdx) {
+            if (view >= static_cast<int>(actors.size()) || !actors[view]) continue;
+            auto& picker = m_paintPickers[view];
+            picker = vtkSmartPointer<vtkCellPicker>::New();
+            picker->PickFromListOn();
+            picker->AddPickList(actors[view]);
+        }
+    }
 
     for (int i = 0; i < 3; ++i) {
         vtkImageActor* overlayActor = dataManager->getPaintOverlayActor(i);
@@ -1330,26 +1699,65 @@ void OmniNav::onPaintToggled(bool on)
     requestRender({AXIAL, CORNAL, SAGITA});
 }
 
-void OmniNav::handlePaintMouse(int viewIdx, vtkObject* caller)
+bool OmniNav::filterPaintInput(QObject* watched, QEvent* event)
 {
-    auto dataManager = getModule<DataManager>();
-    if (!dataManager || !dataManager->isPaintActive()) return;
+    const auto type = event->type();
+    if ((watched == this && (type == QEvent::WindowDeactivate || type == QEvent::Hide ||
+                             type == QEvent::WindowBlocked || type == QEvent::Close)) ||
+        type == QEvent::ApplicationDeactivate) {
+        m_paintStrokeView = -1;
+        return false;
+    }
+    const bool pointer = type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick ||
+                         type == QEvent::MouseMove || type == QEvent::MouseButtonRelease;
+    const bool cancel = type == QEvent::FocusOut || type == QEvent::Leave || type == QEvent::Hide ||
+                        type == QEvent::UngrabMouse || type == QEvent::WindowDeactivate ||
+                        type == QEvent::TouchCancel || type == QEvent::EnabledChange;
+    if (!pointer && !cancel) return false;
+    if (pointer && watched->isWidgetType() && m_paintStrokeView >= 0 &&
+        watched != m_uiDisplays[m_paintStrokeView]->getUi().view) m_paintStrokeView = -1;
+    for (int view : {AXIAL, CORNAL, SAGITA}) {
+        if (!m_paintPickers[view] || watched != m_uiDisplays[view]->getUi().view) continue;
+        if (cancel) {
+            if (m_paintStrokeView == view) m_paintStrokeView = -1;
+            break;
+        }
+        auto* mouse = static_cast<QMouseEvent*>(event);
+        if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick) {
+            m_paintStrokeView = -1;
+            if (mouse->button() != Qt::LeftButton || mouse->buttons() != Qt::LeftButton) break;
+            if (handlePaintMouse(view, mouse->localPos())) m_paintStrokeView = view;
+            return true; // A paint press must not also start the VTK navigation gesture.
+        }
+        if (m_paintStrokeView != view) break;
+        if (type == QEvent::MouseButtonRelease || mouse->buttons() != Qt::LeftButton) {
+            m_paintStrokeView = -1;
+            return type == QEvent::MouseButtonRelease && mouse->button() == Qt::LeftButton;
+        }
+        if (!handlePaintMouse(view, mouse->localPos())) m_paintStrokeView = -1;
+        return true;
+    }
+    return false;
+}
 
-    vtkRenderWindowInteractor* iren = vtkRenderWindowInteractor::SafeDownCast(caller);
-    if (!iren) return;
-
-    int* clickPos = iren->GetEventPosition();
-
-    // Pick the world position at the click point
-    auto picker = getPicker();
-    if (!picker) return;
-
-    picker->Pick(clickPos[0], clickPos[1], 0, m_renderers[viewIdx]);
-
-    double pos[3];
-    picker->GetPickPosition(pos);
-
-    dataManager->paintAtPosition(viewIdx, pos);
+bool OmniNav::handlePaintMouse(int view, const QPointF& local)
+{
+    auto manager = getModule<DataManager>();
+    auto* widget = m_uiDisplays[view]->getUi().view;
+    auto* renderer = m_renderers[view].GetPointer();
+    auto* picker = m_paintPickers[view].GetPointer();
+    if (!manager || !manager->isPaintActive() || !widget->isVisible() || !widget->isEnabled() ||
+        !renderer || !picker || !(local.x() >= 0 && local.x() < widget->width() &&
+                                 local.y() >= 0 && local.y() < widget->height())) return false;
+    auto* imageProp = picker->GetPickList()->GetLastProp();
+    if (!imageProp || !imageProp->GetVisibility() || !imageProp->GetPickable() || !renderer->HasViewProp(imageProp)) return false;
+    // Qt positions are logical, top-left; VTK picks framebuffer pixels from the bottom-left.
+    const auto* size = m_vtkRenderWindows[view]->GetSize();
+    if (size[0] <= 0 || size[1] <= 0) return false;
+    const int x = static_cast<int>(local.x() * size[0] / widget->width());
+    const int y = size[1] - 1 - static_cast<int>(local.y() * size[1] / widget->height());
+    if (!picker->Pick(x, y, 0, renderer) || picker->GetViewProp() != imageProp) return false;
+    return manager->paintSliceHit(view, imageProp, picker->GetMapperPosition());
 }
 
 // ============================================================
@@ -1414,7 +1822,7 @@ void OmniNav::initProjectPipelines()
 
     // Compute image center (reslice origin base).
     double center_x = 0, center_y = 0, center_z = 0;
-    auto images = dataManager->getImages();
+    const auto& images = dataManager->getImages();
     int visIdx = dataManager->getCurrentVisualImageIndex();
     if (visIdx >= 0 && visIdx < (int)images.size() && images[visIdx]) {
         vtkImageData* img = images[visIdx]->getImageData();
@@ -1536,9 +1944,9 @@ void OmniNav::updateProjectSlice()
     //   Coronal (i=1): origin = (center_x, cy, cz)
     //   Sagittal (i=2): origin = (cx, center_y, cz)
     // The contour must be cut at the reslice origin to align with the image.
-    auto images = dataManager->getImages();
+    const auto& images = dataManager->getImages();
     int visIdx = dataManager->getCurrentVisualImageIndex();
-    double center_x = 0, center_y = 0;
+    double center_x = 0, center_y = 0, imageCenterZ = 0;
     if (visIdx >= 0 && visIdx < (int)images.size() && images[visIdx]) {
         vtkImageData* img = images[visIdx]->getImageData();
         if (img) {
@@ -1549,6 +1957,7 @@ void OmniNav::updateProjectSlice()
             img->GetExtent(extent);
             center_x = origin[0] + 0.5 * (extent[0] + extent[1]) * spacing[0];
             center_y = origin[1] + 0.5 * (extent[2] + extent[3]) * spacing[1];
+            imageCenterZ = origin[2] + 0.5 * (extent[4] + extent[5]) * spacing[2];
         }
     }
 
@@ -1558,24 +1967,9 @@ void OmniNav::updateProjectSlice()
     // Sagittal (i=2): origin = (cx, center_y, center_z) — X updated, Z stays at image center
     double resliceOrigins[3][3] = {
         {center_x, center_y, cz},      // Axial: Z from scrollbar[0]
-        {center_x, cy, 0},             // Coronal: Y from scrollbar[2], Z updated below
-        {cx, center_y, 0}              // Sagittal: X from scrollbar[3], Z updated below
+        {center_x, cy, imageCenterZ},  // Coronal: Y from scrollbar[2]
+        {cx, center_y, imageCenterZ}   // Sagittal: X from scrollbar[3]
     };
-    // Read actual Z from reslice axes (it stays at image center Z for Coronal/Sagittal).
-    double imageCenterZ = 0;
-    if (visIdx >= 0 && visIdx < (int)images.size() && images[visIdx]) {
-        vtkImageData* img = images[visIdx]->getImageData();
-        if (img) {
-            double imgOrigin[3], imgSpacing[3];
-            int imgExtent[6];
-            img->GetOrigin(imgOrigin);
-            img->GetSpacing(imgSpacing);
-            img->GetExtent(imgExtent);
-            imageCenterZ = imgOrigin[2] + 0.5 * (imgExtent[4] + imgExtent[5]) * imgSpacing[2];
-        }
-    }
-    resliceOrigins[1][2] = imageCenterZ;  // Coronal Z
-    resliceOrigins[2][2] = imageCenterZ;  // Sagittal Z
 
     std::bitset<ALLWIN> changedViews;
 
@@ -1727,6 +2121,8 @@ void OmniNav::onUpdateSlice(int view_num)
 
 void OmniNav::onUpdate3DOpacity()
 {
+    applyVolumeOpacity();
+    if (m_opacityVolume) requestRender({VIEW3D});
 }
 
 void OmniNav::updateSliceByLeftClicking0(vtkObject* caller, unsigned long eventId, void* callData)
@@ -1819,12 +2215,13 @@ void OmniNav::updateSliceByRightClicking1(vtkObject* caller, unsigned long event
     if (irens.size() < 2 || !irens[1] || renderers.size() < 2 || !renderers[1] || !picker) return;
 
     int* clickPos = irens[1]->GetEventPosition();
-    picker->Pick(clickPos[0], clickPos[1], 0, renderers[1]);
+    if (!picker->Pick(clickPos[0], clickPos[1], 0, renderers[1]) || !picker->GetViewProp()) return;
 
     double pos[3];
     picker->GetPickPosition(pos);
 
-    updateMeasurePoint(pos[0], pos[1], pos[2]);
+    if (std::isfinite(pos[0]) && std::isfinite(pos[1]) && std::isfinite(pos[2]))
+        updateMeasurePoint(pos[0], pos[1], pos[2]);
 }
 
 

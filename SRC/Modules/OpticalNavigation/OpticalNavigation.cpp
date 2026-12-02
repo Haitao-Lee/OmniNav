@@ -1,4 +1,5 @@
 ﻿#define _USE_MATH_DEFINES 
+#include "UiTheme.h"
 #include "OpticalNavigation.h"
 #include "GeometryUtils.h"
 #include <vtkMatrix4x4.h>
@@ -19,31 +20,6 @@
 #include <cmath>
 #include <stdexcept>
 #include <math.h>
-
-namespace {
-    const QString toolTipStyle = "QToolTip { color: black; background-color: #ffffff; border: 1px solid gray; image: none; }";
-    const QString textBaseStyle = "QPushButton{ background-color:rgba(77,77,115,136); border-style:outset; border-width:1px; border-radius:15px; border-color:rgba(255,255,255,30); color:rgba(255,255,255,255); padding:6px; }";
-    const QString hoverStyle = "QPushButton:hover{ background-color:rgba(200,200,200,100); border-color:rgba(255,255,255,200); color:rgba(255,255,255,255); }";
-    const QString pressedGreen = "QPushButton:pressed{ background-color:rgba(100,255,100,200); border-color:rgba(255,255,255,30); border-style:inset; color:rgba(255,255,255,255); }";
-    
-    const QString activeStyle = "QPushButton { background-color: rgba(46, 204, 113, 255); border-style: outset; border-width: 1px; border-radius: 15px; border-color: rgba(255, 255, 255, 50); color: white; padding: 6px; }"
-                                "QPushButton:hover { background-color: rgba(60, 230, 130, 255); } QPushButton:pressed { background-color: rgba(30, 160, 90, 255); border-style: inset; }";
-    
-    const QString connectingStyle = "QPushButton { background-color: rgba(241, 196, 15, 200); border-style: outset; border-width: 1px; border-radius: 15px; border-color: rgba(255, 255, 255, 150); color: white; padding: 6px; }"
-                                    "QPushButton:hover { background-color: rgba(243, 156, 18, 230); } QPushButton:pressed { background-color: rgba(230, 126, 34, 255); border-style: inset; }";
-
-    const QString arrowImage = "url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAWklEQVQokZWRQQ4AIAgD+f+j24uH1qpL2QAJ2NhmZ2Z24GECiAl78A3wFzL47kIuYwfwBCZfQ0fXwYfL0I5L6H0QOQfBfRHOQ/B+CDmHkPsQuQfBfRA5h5B7EAD01h7t502LyAAAAABJRU5ErkJggg==)";
-
-    const QString darkComboBoxStyle = 
-        "QComboBox { background-color: rgba(45, 45, 48, 220); border: 1px solid rgba(255, 255, 255, 30); border-radius: 15px; padding: 6px 10px 6px 20px; color: rgba(255, 255, 255, 230); font-weight: bold; }"
-        "QComboBox:hover { background-color: rgba(60, 60, 65, 255); border-color: rgba(255, 255, 255, 80); }"
-        "QComboBox:on { background-color: rgba(30, 30, 35, 255); border-color: rgba(255, 255, 255, 100); }"
-        "QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 30px; border-left-width: 0px; border-top-right-radius: 15px; border-bottom-right-radius: 15px; background: transparent; }"
-        "QComboBox::down-arrow { image: " + arrowImage + "; width: 12px; height: 12px; }"
-        "QComboBox QAbstractItemView { background-color: rgb(35, 35, 40); color: rgba(255, 255, 255, 200); border: 1px solid rgba(80, 80, 80, 255); selection-background-color: rgba(80, 80, 90, 255); selection-color: white; outline: 0; border-radius: 8px; padding: 4px; }";
-
-    const QString labelStyle = "QLabel{ background-color:rgba(77,77,115,136); border-style:outset; border-width:1px; border-radius:15px; border-color:rgba(255,255,255,30); color:rgba(255,255,255,255); padding:6px; }";
-}
 
 OpticalNavigation::OpticalNavigation(QWidget* parent) : BaseModule(parent)
 {
@@ -71,61 +47,20 @@ void OpticalNavigation::init()
     initSplitters();
 }
 
-void OpticalNavigation::applyTheme(QPushButton* btn, const QString& baseStyle, const QString& pressedStyle, bool extraBorders)
-{
-    if (!btn) return;
-    QString finalStyle = baseStyle;
-    
-    // Preserve the existing background image.
-    QString currentSheet = btn->styleSheet();
-    QRegularExpression regex("image\\s*:\\s*url\\([^)]+\\);", QRegularExpression::CaseInsensitiveOption);
-    QRegularExpressionMatch match = regex.match(currentSheet);
-    
-    QString imageStyle = "";
-    if (match.hasMatch()) imageStyle = match.captured(0);
-
-    // [Fix]: if extraBorders is needed, insert it before the '}' in baseStyle.
-    if (extraBorders) {
-        QString borderStyle = "border-top:1px solid rgb(237, 238, 241); border-bottom:1px solid rgb(237, 238, 241); ";
-        int lastBrace = finalStyle.lastIndexOf('}');
-        if (lastBrace != -1) {
-            finalStyle.insert(lastBrace, borderStyle);
-        } else {
-            finalStyle += " { " + borderStyle + " }"; // If the format is wrong, try to recover.
-        }
-    }
-
-    // Ensure the background image is included (if any).
-    if (!imageStyle.isEmpty()) {
-        int lastBrace = finalStyle.lastIndexOf('}');
-        if (lastBrace != -1) finalStyle.insert(lastBrace, imageStyle);
-    }
-    
-    // Append styles for other states (these are separate blocks and can be added with +=).
-    finalStyle += pressedStyle + hoverStyle + toolTipStyle;
-    btn->setStyleSheet(finalStyle);
-}
-
 void OpticalNavigation::initButton()
 {
-    applyTheme(ui.connect_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.track_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.apply_regis_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.apply_cali_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.start_sp_btn, textBaseStyle, pressedGreen, true);
-    
-    auto setupLabel = [](QLabel* lbl) { if(lbl) { lbl->setStyleSheet(labelStyle); lbl->setAlignment(Qt::AlignCenter); }};
-    setupLabel(ui.probe_sp_lb);
-    setupLabel(ui.input_sp_lb);
-    setupLabel(ui.output_sp_lb);
-    setupLabel(ui.source_regis_lb);
-    setupLabel(ui.target_regis_lb);
-    setupLabel(ui.output_regis_lb);
-    setupLabel(ui.probe_cali_lb);
-    setupLabel(ui.tool_cali_lb);
-    setupLabel(ui.output_cali_lb);
+    UiTheme::controls(ui.centralwidget);
+    UiTheme::caption(ui.probe_sp_lb);
+    UiTheme::caption(ui.input_sp_lb);
+    UiTheme::caption(ui.output_sp_lb);
+    UiTheme::caption(ui.source_regis_lb);
+    UiTheme::caption(ui.target_regis_lb);
+    UiTheme::caption(ui.output_regis_lb);
+    UiTheme::caption(ui.probe_cali_lb);
+    UiTheme::caption(ui.tool_cali_lb);
+    UiTheme::caption(ui.output_cali_lb);
 
-    auto setupCombo = [](QComboBox* cb) { if(cb) { cb->setStyleSheet(darkComboBoxStyle); cb->setView(new QListView()); }};
+    auto setupCombo = [](QComboBox* cb) { if(cb) { UiTheme::field(cb); cb->setView(new QListView()); }};
     setupCombo(ui.probe_sp_cbb);
     setupCombo(ui.input_sp_cbb);
     setupCombo(ui.output_sp_cbb);
@@ -207,7 +142,7 @@ void OpticalNavigation::onConnectBtnClicked()
 {
     if (ui.connect_btn->text() == "Start Connection") {
         ui.connect_btn->setText("Connecting");
-        ui.connect_btn->setStyleSheet(connectingStyle);
+        UiTheme::connection(ui.connect_btn, UiTheme::Link::Checking);
         
         QString ip = m_config.contains("Device_IP") ? m_config["Device_IP"].toString() : "192.168.1.202";
         emit reqConnectDevice(ip); 
@@ -235,27 +170,27 @@ void OpticalNavigation::onTrackingBtnClicked()
 
 void OpticalNavigation::onStatusReceived(QString msg)
 {
-    if (msg.contains("Connected")) {
+    if (msg == "Connected & Initialized via Combined API") {
         ui.connect_btn->setText("Stop Connection");
-        ui.connect_btn->setStyleSheet(activeStyle);
+        UiTheme::connection(ui.connect_btn, UiTheme::Link::Online);
     } else if (msg.contains("Tracking started")) {
         ui.track_btn->setText("Stop Tracking");
-        ui.track_btn->setStyleSheet(activeStyle);
+        UiTheme::button(ui.track_btn, UiTheme::Role::Active);
     } else if (msg.contains("Tracking stopped")) {
         ui.track_btn->setText("Start Tracking");
-        applyTheme(ui.track_btn, textBaseStyle, pressedGreen, true);
-        ui.probe_sp_cbb->setStyleSheet(darkComboBoxStyle);
-        ui.probe_cali_cbb->setStyleSheet(darkComboBoxStyle);
-        ui.tool_cali_cbb->setStyleSheet(darkComboBoxStyle);
+        UiTheme::button(ui.track_btn);
+        UiTheme::field(ui.probe_sp_cbb);
+        UiTheme::field(ui.probe_cali_cbb);
+        UiTheme::field(ui.tool_cali_cbb);
         emit signalStopTracking();
     } else if (msg.contains("Device Disconnected")) {
         ui.connect_btn->setText("Start Connection");
-        applyTheme(ui.connect_btn, textBaseStyle, pressedGreen, true);
+        UiTheme::connection(ui.connect_btn, UiTheme::Link::Offline);
         ui.track_btn->setText("Start Tracking");
-        applyTheme(ui.track_btn, textBaseStyle, pressedGreen, true);
-        ui.probe_sp_cbb->setStyleSheet(darkComboBoxStyle);
-        ui.probe_cali_cbb->setStyleSheet(darkComboBoxStyle);
-        ui.tool_cali_cbb->setStyleSheet(darkComboBoxStyle);
+        UiTheme::button(ui.track_btn);
+        UiTheme::field(ui.probe_sp_cbb);
+        UiTheme::field(ui.probe_cali_cbb);
+        UiTheme::field(ui.tool_cali_cbb);
         emit signalStopTracking();
     }
     qDebug() << msg;
@@ -313,13 +248,13 @@ void OpticalNavigation::onToolChanged(const QString& text)
 void OpticalNavigation::onErrorReceived(QString err)
 {
     qDebug() << err;
-    QMessageBox::critical(this, "NDI Error", err);
     if (err.contains("System Initialization Failed!") || err.contains("Connection failed")){
         if (ui.connect_btn->text() != "Start Connection") {
             ui.connect_btn->setText("Start Connection");
-            applyTheme(ui.connect_btn, textBaseStyle, pressedGreen, true);
+            UiTheme::connection(ui.connect_btn, UiTheme::Link::Offline);
         }
     }
+    QMessageBox::critical(this, "NDI Error", err);
 }
 
 void OpticalNavigation::onToolsAdded(QMap<int, QString> tools)
@@ -380,7 +315,7 @@ void OpticalNavigation::onSamplingPointBtnClicked()
     m_stabilityTimer.invalidate();
 
     ui.start_sp_btn->setText("Stop Sampling");
-    applyTheme(ui.start_sp_btn, textBaseStyle, pressedGreen, true);
+    UiTheme::button(ui.start_sp_btn);
     qDebug() << "Started sampling for" << m_ProbeName << "Target count:" << m_targetPointCount;
 }
 
@@ -389,7 +324,7 @@ void OpticalNavigation::stopSamplingLogic()
     m_isSampling = false;
     m_stabilityBuffer.clear();
     ui.start_sp_btn->setText("Start Sampling");
-    applyTheme(ui.start_sp_btn, textBaseStyle, hoverStyle, true); 
+    UiTheme::button(ui.start_sp_btn);
     qDebug() << "Sampling stopped.";
 }
 
@@ -408,10 +343,7 @@ void OpticalNavigation::onToolDataReceived(const QVector<TrackedTool>& tools)
     // 1. UI Updates
     auto updateCbbColor = [&](QComboBox* cbb, const TrackedTool& data) {
         if (cbb->currentText() == data.name) {
-            QString colorStr = data.isVisible ? "rgb(0, 255, 0)" : "rgb(255, 0, 0)";
-            QString weightStr = data.isVisible ? "bold" : "normal";
-            QString newStyle = darkComboBoxStyle + QString("QComboBox { color: %1; font-weight: %2; }").arg(colorStr, weightStr);
-            if (cbb->styleSheet() != newStyle) cbb->setStyleSheet(newStyle);
+            UiTheme::tracking(cbb, data.isVisible);
         }
     };
 
@@ -548,7 +480,7 @@ void OpticalNavigation::handleCalibrationLogic(const QVector<TrackedTool>& tools
         
         ui.apply_cali_btn->setText("Apply Calibration");
         ui.apply_cali_btn->setEnabled(true);
-        applyTheme(ui.apply_cali_btn, textBaseStyle, pressedGreen, true);
+        UiTheme::button(ui.apply_cali_btn);
     }
 }
 
@@ -822,7 +754,7 @@ void OpticalNavigation::onCalibration()
     m_caliBufferTool.clear();
 
     ui.apply_cali_btn->setEnabled(false); 
-    applyTheme(ui.apply_cali_btn, textBaseStyle, "background-color: #e67e22;", true); 
+    UiTheme::button(ui.apply_cali_btn, UiTheme::Role::Pending);
 
     // 4. Update UI Text based on Mode
     if (m_isPivotCalibration) {

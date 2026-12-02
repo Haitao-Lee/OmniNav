@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QtWidgets/QMainWindow>
+#include <array>
 #include <vector>
 #include <memory> 
 #include <QVector>
@@ -15,6 +16,9 @@
 
 class vtkPlane;
 class vtkCutter;
+#ifdef OMNINAV_ENABLE_COM_EFFECTOR
+class ComEndEffectorHostGuard;
+#endif
 
 class OmniNav : public Base
 {
@@ -28,6 +32,8 @@ public:
     OmniNav& operator=(const OmniNav&) = delete;
 
     void init() override;
+    bool saveWorkspace(const QString& path, QString& error);
+    bool openWorkspace(const QString& path, QString& error);
 
     template <typename T>
     std::shared_ptr<T> getModule() {
@@ -40,15 +46,34 @@ public:
 
 private:
     QJsonObject m_config;
+#ifdef OMNINAV_ENABLE_COM_EFFECTOR
+    ComEndEffectorHostGuard* m_comGuard = nullptr;
+#endif
     std::unordered_map<QString, std::shared_ptr<BaseModule>> m_Modules;
     void loadConfig();
     void addModule();
     void createActions();
+    void chooseWorkspaceSave();
+    void showDisplaySettings();
+    void setDisplayColors(const QColor& top, const QColor& bottom);
+    void bindOpacityVolume(vtkVolume* volume);
+    void applyVolumeOpacity();
+    // Fail closed across pending, connected, and uncertain-disconnect states. Only a new
+    // window clears this latch. Workspace restore never probes or disconnects a device.
+    bool m_workspaceHardwareUsed = false;
+    bool m_quietSelectorRefresh = false;
+    vtkSmartPointer<vtkVolume> m_opacityVolume;
+    vtkSmartPointer<vtkPiecewiseFunction> m_originalOpacity, m_scaledOpacity;
 
     // Double-click detection for coordinate picking
     QElapsedTimer m_lastClickTime[4];
     static constexpr int DOUBLE_CLICK_MS = 300;
     bool isDoubleClick(int viewIndex);
+    bool filterPaintInput(QObject* watched, QEvent* event);
+    bool handlePaintMouse(int viewIdx, const QPointF& localPosition);
+    int m_paintStrokeView = -1;
+    std::array<vtkSmartPointer<vtkCellPicker>, 4> m_paintPickers;
+    std::unique_ptr<QObject> m_paintInput;
 
     // Measure state
     bool m_measureActive = false;
@@ -95,6 +120,7 @@ private:
     void updateSliceByLeftClicking3(vtkObject* caller, unsigned long eventId, void* callData);
 
 private slots:
+    void noteWorkspaceDeviceUse() { m_workspaceHardwareUsed = true; }
     void onModuleSelectionChanged(const QString &moduleName); 
     void on3DColorChanged(QColor top, QColor bottom);
     void onAddImage(Image* img, int row, int last = -1);
@@ -136,7 +162,6 @@ private slots:
 
     // Paint Tool
     void onPaintToggled(bool on);
-    void handlePaintMouse(int viewIdx, vtkObject* caller);
 
     // Reset Camera
     void onResetCamera();

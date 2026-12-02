@@ -184,7 +184,7 @@ image: url(:/Display/90.png);
            </widget>
           </item>
           <item>
-           <widget class="QScrollBar" name="scrollbar">
+           <widget class="ViewerScrollBar" name="scrollbar">
             <property name="sizePolicy">
              <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
               <horstretch>0</horstretch>
@@ -291,6 +291,11 @@ image: url(:/Display/90.png);
   </action>
  </widget>
  <customwidgets>
+  <customwidget>
+   <class>ViewerScrollBar</class>
+   <extends>QScrollBar</extends>
+   <header>ViewerScrollBar.h</header>
+  </customwidget>
   <customwidget>
    <class>QVTKOpenGLNativeWidget</class>
    <extends>QWidget</extends>

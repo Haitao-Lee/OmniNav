@@ -1,6 +1,11 @@
-﻿#include "PunctureRobot.h"
+﻿#include "UiTheme.h"
+#include "PunctureRobot.h"
 #include "RobotWorker.h"
+#include "ArmJogPad.h"
 #include "OpticalNavigation.h"
+#ifdef OMNINAV_ENABLE_COM_EFFECTOR
+#include "ComEndEffectorWorkspace.h"
+#endif
 #include <QMessageBox>
 #include <QDebug>
 #include <QCoreApplication>
@@ -14,23 +19,6 @@
 #define PI 3.14159265358979323846
 #endif
 
-namespace {
-    const QString toolTipStyle = "QToolTip { color: black; background-color: #ffffff; border: 1px solid gray; image: none; }";
-    const QString textBaseStyle = "QPushButton{ background-color:rgba(77,77,115,136); border-style:outset; border-width:1px; border-radius:15px; border-color:rgba(255,255,255,30); color:rgba(255,255,255,255); padding:6px; }";
-    const QString hoverStyle = "QPushButton:hover{ background-color:rgba(200,200,200,100); border-color:rgba(255,255,255,200); color:rgba(255,255,255,255); }";
-    const QString pressedGreen = "QPushButton:pressed{ background-color:rgba(100,255,100,200); border-color:rgba(255,255,255,30); border-style:inset; color:rgba(255,255,255,255); }";
-    const QString activeStyle = "QPushButton { background-color: rgba(46, 204, 113, 255); border-style: outset; border-width: 1px; border-radius: 15px; border-color: rgba(255, 255, 255, 50); color: white; padding: 6px; }";
-    const QString connectingStyle = "QPushButton { background-color: rgba(241, 196, 15, 200); border-style: outset; border-width: 1px; border-radius: 15px; border-color: rgba(255, 255, 255, 150); color: white; padding: 6px; }";
-    const QString labelStyle = "QLabel{ background-color:rgba(77,77,115,136); border-style:outset; border-width:1px; border-radius:15px; border-color:rgba(255,255,255,30); color:rgba(255,255,255,255); padding:6px; }";
-    const QString darkComboBoxStyle = "QComboBox { background-color: rgba(45, 45, 48, 220); border: 1px solid rgba(255, 255, 255, 30); border-radius: 15px; padding: 6px; color: white; }";
-    const QString darkSpinBoxStyle = 
-        "QAbstractSpinBox { background-color: rgba(45, 45, 48, 220); border: 1px solid rgba(255, 255, 255, 30); border-radius: 10px; padding: 4px 10px; color: white; }"
-        "QAbstractSpinBox::up-button { width: 20px; border-left: 1px solid rgba(255, 255, 255, 30); border-top-right-radius: 10px; background-color: rgba(77,77,115,50); }"
-        "QAbstractSpinBox::up-button:hover { background-color: rgba(200,200,200,100); }"
-        "QAbstractSpinBox::down-button { width: 20px; border-left: 1px solid rgba(255, 255, 255, 30); border-bottom-right-radius: 10px; background-color: rgba(77,77,115,50); }"
-        "QAbstractSpinBox::down-button:hover { background-color: rgba(200,200,200,100); }";
-}
-
 PunctureRobot::PunctureRobot(QWidget* parent) : BaseModule(parent) {
     ui.setupUi(this);
     loadConfig();
@@ -39,6 +27,7 @@ PunctureRobot::PunctureRobot(QWidget* parent) : BaseModule(parent) {
 }
 
 PunctureRobot::~PunctureRobot() {
+    if (m_jogPad) m_jogPad->resetConnection();
     emit reqDisconnectAll();
     if (m_workerThread) {
         m_workerThread->quit();
@@ -119,7 +108,13 @@ void PunctureRobot::initSplitters() {
     m_vsplitter->setContentsMargins(0, 0, 0, 0); 
     m_vsplitter->setChildrenCollapsible(true);
     m_vsplitter->setSizes({100, 400, 100, 600, 100, 1200, 100, 800, 100, 1200});
-    ui.centralwidget->layout()->replaceWidget(ui.module_widget, m_vsplitter);
+    QWidget* panel = m_vsplitter;
+#ifdef OMNINAV_ENABLE_COM_EFFECTOR
+    m_controlPages = new ComEndEffectorWorkspace(m_vsplitter, ui.centralwidget);
+    m_controlPages->setArmLinkBusy(m_armLinkPending || isConnectedRobot);
+    panel = m_controlPages;
+#endif
+    delete ui.centralwidget->layout()->replaceWidget(ui.module_widget, panel);
     ui.module_widget->hide(); 
     m_vsplitter->setMouseTracking(true);
 }
@@ -133,21 +128,34 @@ void PunctureRobot::initWorker() {
     
     // Connections
     connect(this, &PunctureRobot::reqConnectRobot, m_worker, &RobotWorker::connectRobot);
+#ifndef OMNINAV_ENABLE_COM_EFFECTOR
     connect(this, &PunctureRobot::reqConnectEndEffector, m_worker, &RobotWorker::connectStepper);
+#endif
     connect(this, &PunctureRobot::reqDisconnectAll, m_worker, &RobotWorker::disconnectAll);
     connect(this, &PunctureRobot::reqStartDynamicPuncture, m_worker, &RobotWorker::startDynamicPuncture);
     connect(this, &PunctureRobot::reqUpdateTargetPose, m_worker, &RobotWorker::updateDynamicTarget);
     connect(this, &PunctureRobot::reqStopAll, m_worker, &RobotWorker::stopAll);
     connect(this, &PunctureRobot::reqSetFreeDrive, m_worker, &RobotWorker::setFreeDriveMode);
-    connect(this, &PunctureRobot::reqStartJog, m_worker, &RobotWorker::startJog);
-    connect(this, &PunctureRobot::reqStopJog, m_worker, &RobotWorker::stopJog);
     connect(this, &PunctureRobot::reqRobotPoseUpdated, m_worker, &RobotWorker::updateRobotPose);
+#ifndef OMNINAV_ENABLE_COM_EFFECTOR
     connect(this, &PunctureRobot::reqManualStepper, m_worker, &RobotWorker::manualControlStepper);
+#endif
 
     // Feedbacks
     connect(m_worker, &RobotWorker::logMessage, this, &PunctureRobot::onWorkerLog);
     connect(m_worker, &RobotWorker::robotConnStatus, this, &PunctureRobot::onRobotStatusChanged);
+#ifdef OMNINAV_ENABLE_COM_EFFECTOR
+    connect(this, &PunctureRobot::reqConnectRobot, this, [this] {
+        m_armLinkPending = true;
+        if (m_controlPages) m_controlPages->setArmLinkBusy(true);
+    });
+    connect(m_worker, &RobotWorker::robotConnStatus, this, [this](bool connected) {
+        m_armLinkPending = false;
+        if (m_controlPages) m_controlPages->setArmLinkBusy(connected);
+    });
+#else
     connect(m_worker, &RobotWorker::stepperConnStatus, this, &PunctureRobot::onEndEffectorStatusChanged);
+#endif
     connect(m_worker, &RobotWorker::robotPoseUpdated, this, &PunctureRobot::onRobotPoseUpdated);
     connect(m_worker, &RobotWorker::punctureFinished, this, &PunctureRobot::onPunctureFinished);
     
@@ -155,56 +163,34 @@ void PunctureRobot::initWorker() {
 }
 
 void PunctureRobot::initButton() {
-    applyTheme(ui.connectRobot_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.connectEndeffector_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.calibrate_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.URAction_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.EFAction_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.ReturnAction_btn, textBaseStyle, pressedGreen, true);
-    
-    applyTheme(ui.urXPlus_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.urXMinus_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.urYPlus_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.urYMinus_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.urZPlus_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.urZMinus_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.urXRotationPlus_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.urXRotationMinus_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.urYRotationPlus_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.urYRotationMinus_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.urZRotationPlus_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.urZRotationMinus_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.efForward_btn, textBaseStyle, pressedGreen, true);
-    applyTheme(ui.efBackward_btn, textBaseStyle, pressedGreen, true);
-
-    auto setupCombo = [](QComboBox* cb) { if(cb) { cb->setStyleSheet(darkComboBoxStyle); cb->setView(new QListView()); }};
+#ifdef OMNINAV_ENABLE_COM_EFFECTOR
+    ui.connectEndeffector_btn->hide();
+    ui.EFAction_btn->hide();
+    ui.ReturnAction_btn->hide();
+    ui.urfd_tab->removeTab(ui.urfd_tab->indexOf(ui.efFreedrive));
+#endif
+    UiTheme::controls(ui.centralwidget);
+    auto setupCombo = [](QComboBox* cb) { if(cb) { UiTheme::field(cb); cb->setView(new QListView()); }};
     setupCombo(ui.probeTool_cbb); setupCombo(ui.efToolPrepare_cbb); setupCombo(ui.baseTool_cbb); setupCombo(ui.patientTool_cbb); setupCombo(ui.efTool_cbb); setupCombo(ui.trajPointset_cbb);
     
-    auto setupLabel = [](QLabel* lbl) { if(lbl) { lbl->setStyleSheet(labelStyle); lbl->setAlignment(Qt::AlignCenter); }};
-    setupLabel(ui.probeTool_lb); setupLabel(ui.efToolPrepare_lb); setupLabel(ui.baseTool_lb); setupLabel(ui.patientTool_lb); setupLabel(ui.efTool_lb); setupLabel(ui.trajPointset_lb);
-    setupLabel(ui.app_lb); setupLabel(ui.tol_lb); setupLabel(ui.vel1_lb); setupLabel(ui.vel2_lb); setupLabel(ui.efTool_lb); setupLabel(ui.saf_lb);
+    UiTheme::caption(ui.probeTool_lb); UiTheme::caption(ui.efToolPrepare_lb); UiTheme::caption(ui.baseTool_lb); UiTheme::caption(ui.patientTool_lb); UiTheme::caption(ui.efTool_lb); UiTheme::caption(ui.trajPointset_lb);
+    UiTheme::caption(ui.app_lb); UiTheme::caption(ui.tol_lb); UiTheme::caption(ui.vel1_lb); UiTheme::caption(ui.vel2_lb); UiTheme::caption(ui.efTool_lb); UiTheme::caption(ui.saf_lb);
     
-    auto setupSpinBox = [](QAbstractSpinBox* sb) { if(sb) { sb->setStyleSheet(darkSpinBoxStyle); sb->setAlignment(Qt::AlignCenter); }};
+    auto setupSpinBox = [](QAbstractSpinBox* sb) { if(sb) { UiTheme::field(sb); sb->setAlignment(Qt::AlignCenter); }};
     setupSpinBox(ui.app_sb); setupSpinBox(ui.tol_sb); setupSpinBox(ui.vel1_sb); setupSpinBox(ui.vel2_sb); setupSpinBox(ui.saf_sb);
 }
 
-void PunctureRobot::applyTheme(QPushButton* btn, const QString& baseStyle, const QString& pressedStyle, bool extraBorders) {
-    if (!btn) return;
-    QString finalStyle = baseStyle + pressedStyle + hoverStyle + toolTipStyle;
-    btn->setStyleSheet(finalStyle);
-}
-
 void PunctureRobot::createActions() {
-    auto connectJog = [&](QPushButton* btn, int axis, int dir) {
-        connect(btn, &QPushButton::pressed, [=](){ emit reqStartJog(axis, dir); });
-        connect(btn, &QPushButton::released, this, &PunctureRobot::onJogBtnReleased);
-    };
-    connectJog(ui.urXPlus_btn, 0, 1); connectJog(ui.urXMinus_btn, 0, -1);
-    connectJog(ui.urYPlus_btn, 1, 1); connectJog(ui.urYMinus_btn, 1, -1);
-    connectJog(ui.urZPlus_btn, 2, 1); connectJog(ui.urZMinus_btn, 2, -1);
-    connectJog(ui.urXRotationPlus_btn, 3, 1); connectJog(ui.urXRotationMinus_btn, 3, -1);
-    connectJog(ui.urYRotationPlus_btn, 4, 1); connectJog(ui.urYRotationMinus_btn, 4, -1);
-    connectJog(ui.urZRotationPlus_btn, 5, 1); connectJog(ui.urZRotationMinus_btn, 5, -1);
+    ui.freeeDrive_lb->setText("Manual control");
+    ui.urfd_tab->setTabText(ui.urfd_tab->indexOf(ui.urFreedrive), "UR / Base frame");
+    m_jogPad = new ArmJogPad(ArmJogPad::buttonsFor(ui), m_worker->jogHold(), this);
+    connect(m_jogPad, &ArmJogPad::changed, m_worker, &RobotWorker::checkManualJog);
+    connect(m_jogPad, &ArmJogPad::released, m_worker, &RobotWorker::finishManualPress);
+    connect(m_worker, &RobotWorker::manualJogIdle, m_jogPad, &ArmJogPad::acknowledge);
+    connect(m_worker, &RobotWorker::manualJogAvailable, this, [this](bool available) {
+        m_workerJogReady = available;
+        updateJogAvailability();
+    });
 
     const double MANUAL_SPEED = 15.0; // mm/s
     connect(ui.efForward_btn, &QPushButton::pressed, this, [=](){ if(isConnectedEndEffector) emit reqManualStepper(MANUAL_SPEED); });
@@ -247,6 +233,7 @@ void PunctureRobot::createActions() {
 // ---------------------------------------------------------
 void PunctureRobot::on_calibrate_btn_clicked()
 {
+    if (m_jogPad->interlocked()) { printInfo("Release manual jog and wait for the arm to stop."); return; }
     if (!isConnectedRobot) { 
         QMessageBox::warning(this, "Warning", "Please Connect Robot first."); return; 
     }
@@ -270,10 +257,11 @@ void PunctureRobot::on_calibrate_btn_clicked()
     // Start Collection
     m_bufNeedleFrames.clear(); m_bufProbeFrames.clear();
     m_calibFrameCounter = 0; m_isCollectingCalib = true;
+    updateJogAvailability();
     
     emit reqRobotPoseUpdated(); // Ensure valid base pose
     ui.URAction_btn->setEnabled(false);
-    applyTheme(ui.calibrate_btn, connectingStyle, pressedGreen, true);
+    UiTheme::button(ui.calibrate_btn, UiTheme::Role::Pending);
     printInfo("Collecting Calibration Data... Hold Still.");
 }
 
@@ -352,27 +340,27 @@ void PunctureRobot::performHandEyeCalibration(const Eigen::Matrix4d& T_World_Nee
 
     m_isCalibrated = true;
     printInfo("Calibration Success! Matrix Updated with correct Tool Axes.");
-    applyTheme(ui.calibrate_btn, textBaseStyle, pressedGreen, true);
+    UiTheme::button(ui.calibrate_btn);
 }
 
 // ---------------------------------------------------------
 // ROBOT MOTION LOGIC (Sequence Control)
 // ---------------------------------------------------------
 void PunctureRobot::on_URAction_btn_clicked() {
-    // 0. Safety Checks
-    if (!isConnectedRobot || !m_isCalibrated) {
-        QMessageBox::warning(this, "Error", "Check Robot Connection/Calibration."); return;
-    }
-    
     // Handle STOP action
     if (ui.URAction_btn->text().contains("STOP")) {
         emit reqStopAll();
         m_puncturePhase = PHASE_IDLE;
+        updateJogAvailability();
         ui.URAction_btn->setText("Start Robot Action");
-        applyTheme(ui.URAction_btn, textBaseStyle, pressedGreen, true);
+        UiTheme::button(ui.URAction_btn);
         return;
     }
 
+    if (m_jogPad->interlocked()) { printInfo("Release manual jog and wait for the arm to stop."); return; }
+    if (!isConnectedRobot || !m_isCalibrated) {
+        QMessageBox::warning(this, "Error", "Check Robot Connection/Calibration."); return;
+    }
     m_hasRecordedZeroPos = false;
 
     // [CONFIG] Needle Offset Vector (in Flange Frame)
@@ -464,6 +452,7 @@ void PunctureRobot::on_URAction_btn_clicked() {
     // 6. Execute Sequence
     emit reqStartDynamicPuncture();
     m_puncturePhase = PHASE_MOVING_TO_APPROACH;
+    updateJogAvailability();
     printInfo("Moving to APPROACH Point...");
 
     // Record trajectory for viz
@@ -477,7 +466,7 @@ void PunctureRobot::on_URAction_btn_clicked() {
                              m_targetRotVec.x(), m_targetRotVec.y(), m_targetRotVec.z(), 0.0);
 
     ui.URAction_btn->setText("STOP Robot Action");
-    applyTheme(ui.URAction_btn, activeStyle, pressedGreen, true);
+    UiTheme::button(ui.URAction_btn, UiTheme::Role::Active);
 }
 
 
@@ -521,6 +510,7 @@ void PunctureRobot::onRobotPoseUpdated(double x, double y, double z, double rx, 
         if (dist < PARAM_MOTION_TOLERANCE) {
             printInfo("<b><font color='green'>[Auto Return] Complete! System completely reset and ready.</font></b>");
             m_puncturePhase = PHASE_IDLE; // End of the full workflow.
+            updateJogAvailability();
         }
     }
 }
@@ -597,10 +587,7 @@ void PunctureRobot::onToolsUpdated(const QVector<TrackedTool>& tools) {
     // 2. Update UI combo-box colors (based on visibility).
     auto updateCbbColor = [&](QComboBox* cbb, const TrackedTool& data) {
         if (cbb->currentText() == data.name) {
-            QString colorStr = data.isVisible ? "rgb(0, 255, 0)" : "rgb(255, 0, 0)";
-            QString weightStr = data.isVisible ? "bold" : "normal";
-            QString newStyle = darkComboBoxStyle + QString("QComboBox { color: %1; font-weight: %2; }").arg(colorStr, weightStr);
-            if (cbb->styleSheet() != newStyle) cbb->setStyleSheet(newStyle);
+            UiTheme::tracking(cbb, data.isVisible);
         }
     };
 
@@ -740,6 +727,7 @@ void PunctureRobot::onToolsUpdated(const QVector<TrackedTool>& tools) {
             
             if (m_calibFrameCounter >= PARAM_CALIB_FRAMES) {
                 m_isCollectingCalib = false;
+                updateJogAvailability();
                 Eigen::Matrix4d avgN = calcAverageMatrix(m_bufNeedleFrames);
                 Eigen::Matrix4d avgP = calcAverageMatrix(m_bufProbeFrames);
                 performHandEyeCalibration(avgN, avgP);
@@ -789,27 +777,35 @@ void PunctureRobot::calculatePatientLocalLandmarks(const Eigen::Matrix4d&, const
 void PunctureRobot::generateTwoPhasePath(const Eigen::Vector3d&, const Eigen::Vector3d&, const Eigen::Vector3d&, const Eigen::Matrix4d&) {}
 void PunctureRobot::triggerEmergencyReplan(const Eigen::Vector3d&, const Eigen::Matrix4d&) {}
 
-void PunctureRobot::onJogBtnPressed() {}
-void PunctureRobot::onJogBtnReleased() { emit reqStopJog(); }
+void PunctureRobot::updateJogAvailability() {
+    if (m_jogPad) m_jogPad->setAvailable(m_workerJogReady && isConnectedRobot && !m_isCollectingCalib &&
+        m_puncturePhase == PHASE_IDLE && m_needleState == NeedleState::IDLE);
+}
 void PunctureRobot::on_btnFreeDrive_toggled(bool c) { emit reqSetFreeDrive(c); }
 void PunctureRobot::onWorkerLog(QString m) { printInfo(m); }
 void PunctureRobot::onRobotStatusChanged(bool c) { 
     ui.connectRobot_btn->setText(c ? "Disconnect from UR" : "Connect to UR"); isConnectedRobot = c; 
-    applyTheme(ui.connectRobot_btn, c ? activeStyle : textBaseStyle, pressedGreen, true);
+    if (!c && m_jogPad) { m_workerJogReady = false; m_jogPad->resetConnection(); }
+    updateJogAvailability();
+    UiTheme::connection(ui.connectRobot_btn, c ? UiTheme::Link::Online : UiTheme::Link::Offline);
 }
 void PunctureRobot::onEndEffectorStatusChanged(bool c) { 
     ui.connectEndeffector_btn->setText(c ? "Disconnect from Endeffector" : "Connect to Endeffector"); isConnectedEndEffector = c; 
-    applyTheme(ui.connectEndeffector_btn, c ? activeStyle : textBaseStyle, pressedGreen, true);
+    UiTheme::connection(ui.connectEndeffector_btn, c ? UiTheme::Link::Online : UiTheme::Link::Offline);
 }
 void PunctureRobot::onPunctureFinished(bool s) { /* ... */ }
 void PunctureRobot::on_connectRobot_btn_clicked() { 
     if (ui.connectRobot_btn->text().contains("Disconnect")) { emit reqDisconnectAll(); return; }
     emit reqConnectRobot(m_config.contains("Device_IP") ? m_config["Device_IP"].toString() : "192.168.1.15");
-    ui.connectRobot_btn->setText("Connecting"); ui.connectRobot_btn->setStyleSheet(connectingStyle);
+    ui.connectRobot_btn->setText("Connecting"); UiTheme::connection(ui.connectRobot_btn, UiTheme::Link::Checking);
 }
 void PunctureRobot::on_connectEndeffector_btn_clicked() {
+#ifdef OMNINAV_ENABLE_COM_EFFECTOR
+    if (m_controlPages) m_controlPages->selectBench();
+#else
     if (ui.connectEndeffector_btn->text().contains("Disconnect")) { emit reqDisconnectAll(); return; }
     emit reqConnectEndEffector(m_config.contains("EndEffectorSerial") ? m_config["EndEffectorSerial"].toString() : "590422944");
+#endif
 }
 
 Eigen::Vector3d PunctureRobot::getToolCurrentAxis(const QString& toolName)

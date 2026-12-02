@@ -1,6 +1,7 @@
 #pragma once
 #include <QSplitter>
 #include <array>
+#include <optional>
 #include <vector>
 #include <QSlider>
 #include <QJsonObject>
@@ -39,7 +40,9 @@ public:
         return ui.centralwidget;
     };
     void importFiles(const QString& specificType = "");
+    void importSelectedFile(const QString& fileName);
     void importFolder();
+    static bool isDicomDirectory(const QDir& dir);
 
     const QJsonObject& getConfig() const { return m_config; }
     QSplitter* getVSplitter() const { return m_vsplitter; }
@@ -87,6 +90,14 @@ public:
     }
 
     bool addImage(std::string filePath);
+    bool addWorkspaceImage(vtkImageData*, QString name, QString age, QString sourceLabel, QString orientation);
+    bool activateWorkspaceImage(int row);
+    QJsonArray workspaceVolumeProfile() const;
+    void restoreWorkspaceVolumeProfile(const QJsonArray& profile);
+    bool addWorkspaceMesh(vtkPolyData*, QString name, QString sourceLabel, QString orientation,
+                          double color[3], double opacity, bool visible);
+    bool addWorkspaceLandmark(const double world[3], QString group, QString orientation,
+                              double color[3], double opacity, bool visible, double radius);
     bool deleteImage(int index);
     bool exportImage(int index, std::string savePath);
     bool add3Dmodel(std::string filePath, std::string orientation_sign = "");
@@ -106,6 +117,7 @@ public:
     bool loadOmniTransform(std::string filePath);
 
 signals:
+    void signalDataNamesChanged();
     void color3DChanged(QColor top, QColor bottom);
     void signalUpdateViews();
     void signalUpdateSliceAppearance(bool update3DSlicePlanes);
@@ -169,6 +181,7 @@ private:
 
     QColor m_top3DColor;
     QColor m_bottom3DColor;
+    std::optional<std::array<double, 3>> m_measureStart;
 
     // Threshold segmentation state
     bool m_thresholdActive = false;
@@ -198,10 +211,12 @@ private:
     void loadConfig() override;
     void updateProperty();
     void clearImageOverlays();
+    bool insertImageRow(Image* newImage);
+    bool insertMeshRow(Model3D* newMesh);
+    bool insertLandmarkRow(Landmark* newLandmark);
 
     void scanDirectory(const QDir& dir, QStringList& images, QStringList& models,
                        QStringList& landmarks, QStringList& transforms, QStringList& tools);
-    bool isDicomDirectory(const QDir& dir);
 
 private slots:
     void onAddImage();
@@ -259,6 +274,7 @@ public:
 
     // Paint tool
     bool isPaintActive() const { return m_paintActive; }
+    bool paintSliceHit(int viewerIndex, const vtkProp* pickedProp, const double mapperPosition[3]);
     void paintAtPosition(int viewIdx, double worldPos[3]);
     vtkImageActor* getPaintOverlayActor(int i) const {
         return (i >= 0 && i < 3) ? m_paintOverlayActors[i] : nullptr;

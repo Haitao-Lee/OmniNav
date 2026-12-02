@@ -434,9 +434,8 @@ try {
 	uint16_t replyLengthBytes = reader.get_uint16();
 
 	// Verify the CRC16 of the header
-	unsigned int headerCRC16 = (unsigned int) reader.get_uint16();
-	unsigned int calculatedCRC16 = crcValidator_->calculateCRC16(reader.getData(0, 4).c_str(), 4);
-	if (calculatedCRC16 != headerCRC16)
+	const uint16_t headerCRC16 = reader.get_uint16();
+	if (!reader.matchesCRC16(*crcValidator_, 0, 4, headerCRC16))
 	{
 		// std::cout << "CRC16 failed!" << std::endl;
 		return std::vector<ToolData>();
@@ -457,8 +456,8 @@ try {
 
 	// Verify the CRC16 of the data
 	reader.skipBytes(replyLengthBytes);
-	unsigned int dataCRC16 = reader.get_uint16();
-	if (crcValidator_->calculateCRC16(reader.getData(6, replyLengthBytes).c_str(), replyLengthBytes) != dataCRC16)
+	const uint16_t dataCRC16 = reader.get_uint16();
+	if (!reader.matchesCRC16(*crcValidator_, 6, replyLengthBytes, dataCRC16))
 	{
 		// std::cout << "CRC16 failed!" << std::endl;
 		return std::vector<ToolData>();
@@ -558,9 +557,8 @@ try {
 	uint16_t replyLengthBytes = reader.get_uint16();
 
 	// Verify the CRC16 of the header
-	unsigned int headerCRC16 = (unsigned int) reader.get_uint16();
-	unsigned int calculatedCRC16 = crcValidator_->calculateCRC16(reader.getData(0, 4).c_str(), 4);
-	if (calculatedCRC16 != headerCRC16)
+	const uint16_t headerCRC16 = reader.get_uint16();
+	if (!reader.matchesCRC16(*crcValidator_, 0, 4, headerCRC16))
 	{
 		// std::cout << "CRC16 failed!" << std::endl;
 		return std::vector<ToolData>();
@@ -582,8 +580,8 @@ try {
 
 	// Verify the CRC16 of the data
 	reader.skipBytes(replyLengthBytes);
-	unsigned int dataCRC16 = reader.get_uint16();
-	if (crcValidator_->calculateCRC16(reader.getData(6, replyLengthBytes).c_str(), replyLengthBytes) != dataCRC16)
+	const uint16_t dataCRC16 = reader.get_uint16();
+	if (!reader.matchesCRC16(*crcValidator_, 6, replyLengthBytes, dataCRC16))
 	{
 		// std::cout << "CRC16 failed!" << std::endl;
 		return std::vector<ToolData>();

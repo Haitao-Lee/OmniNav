@@ -1,0 +1,25 @@
+QScrollBar {background:#29292c; border: none;}
+QScrollBar:horizontal {height:14px; margin:0 15px;}
+QScrollBar:vertical {width:14px; margin:15px 0;}
+QScrollBar::handle {background:#75757b; border-radius:5px; margin:2px;}
+QScrollBar::handle:horizontal {min-width:16px;}
+QScrollBar::handle:vertical {min-height:16px;}
+QScrollBar::handle:hover {background:#a0a0a5;}
+QScrollBar::handle:pressed {background:@purple@;}
+QScrollBar::add-page, QScrollBar::sub-page {background:transparent; border:none;}
+QScrollBar::sub-line, QScrollBar::add-line {background:#3e3e42; border:none; subcontrol-origin:margin;}
+QScrollBar::sub-line:horizontal {width:14px; subcontrol-position:left;}
+QScrollBar::add-line:horizontal {width:14px; subcontrol-position:right;}
+QScrollBar::sub-line:vertical {height:14px; subcontrol-position:top;}
+QScrollBar::add-line:vertical {height:14px; subcontrol-position:bottom;}
+QScrollBar::left-arrow {image:url(:/OmniTheme/left.svg); width:5px; height:8px;}
+QScrollBar::right-arrow {image:url(:/OmniTheme/right.svg); width:5px; height:8px;}
+QScrollBar::up-arrow {image:url(:/OmniTheme/up.svg); width:8px; height:5px;}
+QScrollBar::down-arrow {image:url(:/OmniTheme/down.svg); width:8px; height:5px;}
+QSlider::groove:horizontal {height:4px; border-radius:2px; background:#4b4b4e;}
+QSlider::sub-page:horizontal {background:@purple@; border-top:1px solid #99999e; border-radius:2px;}
+QSlider::handle:horizontal {width:12px; margin:-4px 0; border-radius:6px; background:#dedee1;}
+QSlider::handle:focus {background:white;}
+/* ViewerScrollBar paints its own marks; Qt still uses these full-height hit areas. */
+QScrollBar#scrollbar:horizontal {background: transparent; border: none; margin: 0 15px;}
+QScrollBar#scrollbar::handle:horizontal {margin: 0; min-width: 16px;}

@@ -1,0 +1,46 @@
+QPushButton {
+    font: 700 9pt "Microsoft YaHei UI"; color: white; background: @glass@;
+    border: 1px solid rgba(237,238,241,57); border-top-color: rgba(237,238,241,207);
+    border-bottom-color: rgba(237,238,241,155); border-radius: @actionRadius@; padding: 2px 8px;
+}
+QPushButton[omniFamily="toolbar"] {border-radius: @toolbarRadius@; padding: 0;}
+QPushButton[omniFamily="palette"] {border-radius: @paletteRadius@; padding: 0;}
+QPushButton[omniFamily="viewport"] {border-radius: @viewportRadius@; padding: 0;}
+QPushButton[omniFamily="inlineIcon"] {border-radius: @inlineIconRadius@; padding: 0;}
+QPushButton[omniFamily="cell"] {border-radius: @cellRadius@; padding: 0;}
+QPushButton[omniDataAction="true"] {padding: 2px 4px;}
+QPushButton[omniRole="primary"] {background: @primaryGlass@; border-top-color: #edeef1;}
+QPushButton:hover:enabled {
+    background: rgba(200,200,200,100); border-color: rgba(255,255,255,120); border-top-color: white;
+}
+QPushButton:pressed:enabled {
+    background: rgba(40,40,50,200); border-color: rgba(255,255,255,64); border-bottom-color: #edeef1;
+}
+QPushButton:checked, QPushButton[omniRole="active"] {
+    background: #2ecc71; color: #10291a; border-color: #6cdd9b; border-top-color: #c3f5d9;
+}
+QPushButton:checked:hover:enabled, QPushButton[omniRole="active"]:hover:enabled {background: #42d680;}
+QPushButton:checked:pressed:enabled, QPushButton[omniRole="active"]:pressed:enabled {background: #28b565;}
+QPushButton[omniRole="pending"] {background: #5c4933; border-color: #ac9066; border-top-color: #ead6b5; color: #ffe3ae;}
+QPushButton[omniConnection="true"][omniRole="pending"] {background: #f1c40f; color: #302805;}
+QPushButton[omniRole="danger"]:hover:enabled {background: #6c444a; border-top-color: #f4d2d6;}
+QPushButton#comCancel:enabled {background: #863c48; border-color: #b3747d; border-top-color: #f1c9ce; color: white;}
+QPushButton#comCancel:hover:enabled {background: #984652;}
+QPushButton#comCancel:pressed:enabled {background: #6f303b;}
+QPushButton:disabled, QPushButton[omniRole]:disabled {
+    background: rgba(77,77,115,55); color: #aaaab1; border-color: rgba(255,255,255,31);
+    border-top-color: rgba(237,238,241,74);
+}
+QPushButton[omniConnection="true"][omniRole="active"]:disabled {background: #266e46; color: #e4f8eb; border-color: #439563; border-top-color: #85ba9a;}
+QPushButton:focus, QPushButton[omniRole]:focus {border-color: #edeef1;}
+QDialogButtonBox QPushButton, QMessageBox QPushButton {min-height: 30px; max-height: 30px;}
+/* Overlay tools use their artwork, never the glass or checked-state fill. */
+QPushButton[omniIconOnly="true"], QPushButton[omniIconOnly="true"]:checked,
+QPushButton[omniIconOnly="true"]:focus, QPushButton[omniIconOnly="true"]:disabled,
+QPushButton[omniIconOnly="true"]:hover:enabled, QPushButton[omniIconOnly="true"]:pressed:enabled,
+QPushButton[omniIconOnly="true"]:checked:hover:enabled, QPushButton[omniIconOnly="true"]:checked:pressed:enabled {
+    background: transparent; border: 1px solid transparent; padding: 0;
+}
+QPushButton[omniIconOnly="true"][omniKeyFocus="true"]:focus:enabled {
+    border: 1px dashed #f0f3f7;
+}

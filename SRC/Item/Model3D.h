@@ -15,6 +15,7 @@ class Model3D {
 public:
     explicit Model3D(std::string filePath, std::string orientation = "RAS");
     Model3D();  // for in-memory polydata (e.g. threshold segmentation)
+    Model3D(vtkPolyData* normalized, std::string name, std::string sourceLabel, std::string orientation);
     ~Model3D();
 
     bool loadFile(std::string path);

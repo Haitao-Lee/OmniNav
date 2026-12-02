@@ -11,6 +11,10 @@
 #include "OpticalNavigation.h"
 
 class RobotWorker;
+class ArmJogPad;
+#ifdef OMNINAV_ENABLE_COM_EFFECTOR
+class ComEndEffectorWorkspace;
+#endif
 class Tool;     
 class Landmark; 
 
@@ -40,6 +44,9 @@ public:
     ~PunctureRobot() override;
 
     Ui::PunctureRobotClass& getUi() { return ui; }
+#ifdef OMNINAV_ENABLE_COM_EFFECTOR
+    ComEndEffectorWorkspace* controlPages() const { return m_controlPages; }
+#endif
     
     void init() override;
     void initSplitters() override;
@@ -69,8 +76,6 @@ signals:
 
     // Manual / Data
     void reqSetFreeDrive(bool enable);
-    void reqStartJog(int axis, int direction); 
-    void reqStopJog();
     void reqManualStepper(double velocity); 
     void reqGetLandmarks(std::vector<Landmark*>& landmarks, QString pointSetName);
     void reqAddLandmark(QString name, double x, double y, double z);
@@ -87,8 +92,6 @@ public slots:
     void on_ReturnAction_btn_clicked(); 
 
     void on_btnFreeDrive_toggled(bool checked);
-    void onJogBtnPressed();
-    void onJogBtnReleased(); 
 
     void onToolsUpdated(const QVector<TrackedTool>& tools);
 
@@ -103,6 +106,9 @@ private:
     QJsonObject m_config;
     QThread* m_workerThread = nullptr;
     RobotWorker* m_worker = nullptr;
+    ArmJogPad* m_jogPad = nullptr;
+    bool m_workerJogReady = false;
+    void updateJogAvailability();
     QSplitter* m_vsplitter = nullptr;
     double m_lastDistToTarget = 99999.0;
     
@@ -121,6 +127,10 @@ private:
     // State
     QMap<QString, TrackedTool> m_toolCache;
     bool isConnectedRobot = false;
+#ifdef OMNINAV_ENABLE_COM_EFFECTOR
+    bool m_armLinkPending = false;
+    ComEndEffectorWorkspace* m_controlPages = nullptr;
+#endif
     bool isConnectedEndEffector = false;
     
     int m_puncturePhase = 0; 
@@ -158,7 +168,6 @@ private:
     // Helpers
     void loadConfig();
     void initWorker();
-    void applyTheme(QPushButton* btn, const QString& baseStyle, const QString& pressedStyle, bool extraBorders = false);
 
     const TrackedTool* findToolByName(const QVector<TrackedTool>& tools, const QString& name);
     bool getLandmarksAndTrajectory(Eigen::Vector3d& pEntryW, Eigen::Vector3d& pTargetW);

@@ -101,7 +101,39 @@ def myProg():
         return ret
     end
 
-	a = [0, 0, 0, 0, 0, 0]
+    def jogAxisCode(values):
+        local code = 0
+        local j = 0
+        while j < 6:
+            if values[j] == 1 or values[j] == -1:
+                if code != 0:
+                    return 0
+                end
+                code = (j + 1) * values[j]
+            elif values[j] != 0:
+                return 0
+            end
+            j = j + 1
+        end
+        return code
+    end
+
+    def nextJogTicket(ticket):
+        if ticket >= 1000000:
+            return 1
+        end
+        return ticket + 1
+    end
+
+    a = [0, 0, 0, 0, 0, 0]
+    # 0: latched off, 1: neutral observed, 2: armed without motion, 3: pulse in progress.
+    jogState = 0
+    jogCode = 0
+    jogTicket = 0
+    jogAge = 0.0
+    jogSlices = 0
+    neutralSeen = False
+    write_output_integer_register(47, 0)
 
     lastPose = p[0, 0, 0, 0, 0, 0]
     lastJoint = [0, 0, 0, 0, 0, 0]
@@ -109,18 +141,23 @@ def myProg():
     poseSpeed = [0, 0, 0]
     jointSpeed = [0, 0, 0, 0, 0, 0]
 
-	while True:
-		moveType = read_input_integer_register(25)
-		isTargetPose = read_input_boolean_register(65)
+    while True:
+        moveType = read_input_integer_register(25)
+        if moveType == 0:
+            neutralSeen = True
+        elif not neutralSeen:
+            moveType = -1
+        end
+        isTargetPose = read_input_boolean_register(65)
 
-		i = 0
-		while i < 6:
-			a[i] = read_input_float_register(i + 24)
-			i = i + 1
-		end
+        i = 0
+        while i < 6:
+            a[i] = read_input_float_register(i + 24)
+            i = i + 1
+        end
 
-		pose = p[a[0], a[1], a[2], a[3], a[4], a[5]]
-		joint = [a[0], a[1], a[2], a[3], a[4], a[5]]
+        pose = p[a[0], a[1], a[2], a[3], a[4], a[5]]
+        joint = [a[0], a[1], a[2], a[3], a[4], a[5]]
 
         maxPosV = read_input_float_register(30)
         maxAngV = read_input_float_register(31)
@@ -129,7 +166,19 @@ def myProg():
         timeSlice = read_input_float_register(34)
         pTerm = read_input_float_register(35)
 
+        if jogState == 3 and moveType != 6:
+            stopl(0.15, 0.4)
+        end
+        if jogState != 0 and moveType != 0 and moveType != 5 and moveType != 6:
+            jogState = 0
+            write_output_integer_register(47, 0)
+        end
+
         if moveType == 0:
+            if jogState != 1:
+                jogState = 1
+                write_output_integer_register(47, -5016)
+            end
             noMotion()
         elif moveType == 1:
             if isTargetPose == True:
@@ -186,6 +235,41 @@ def myProg():
                     speedl([poseSpeed[0], poseSpeed[1], poseSpeed[2], 0, 0, 0], maxPosA, timeSlice, maxAngA)
                 end
             end
+        elif moveType == 5:
+            # A retained arm request can offer one ticket but can never start motion.
+            code = jogAxisCode(a)
+            if jogState == 1 and isTargetPose and code != 0:
+                jogCode = code
+                jogState = 2
+                jogSlices = 0
+                jogAge = 0.0
+                jogTicket = nextJogTicket(jogTicket)
+                write_output_integer_register(47, jogTicket)
+            elif jogState != 2 or code != jogCode or not isTargetPose or jogAge >= 0.20:
+                jogState = 0
+                write_output_integer_register(47, 0)
+            end
+            jogAge = jogAge + get_steptime()
+            noMotion()
+        elif moveType == 6:
+            if (jogState == 2 or jogState == 3) and jogSlices < 32 and isTargetPose and pTerm == jogTicket and jogAxisCode(a) == jogCode:
+                # Only the next ticket renews the next slice. RTDE retains the last input on loss.
+                jogState = 3
+                jogSlices = jogSlices + 1
+                jogTicket = nextJogTicket(jogTicket)
+                write_output_integer_register(47, jogTicket)
+                write_output_boolean_register(64, True)
+                speedl([a[0]*0.005, a[1]*0.005, a[2]*0.005, a[3]*0.035, a[4]*0.035, a[5]*0.035], 0.15, 0.060, 0.4)
+            else:
+                if jogState == 3:
+                    stopl(0.15, 0.4)
+                end
+                jogState = 0
+                write_output_integer_register(47, 0)
+                noMotion()
+            end
+        else:
+            noMotion()
         end
 
         lastPose = pose

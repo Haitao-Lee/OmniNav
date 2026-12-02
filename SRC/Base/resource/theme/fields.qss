@@ -1,0 +1,54 @@
+QComboBox, QAbstractSpinBox {
+    font: 700 9pt "Microsoft YaHei UI"; color: #f4f4f4; background: #2d2d30;
+    border: 1px solid rgba(255,255,255,52); border-top-color: rgba(237,238,241,98);
+    border-radius: @formRadius@; padding: 1px 7px; selection-background-color: @purple@; selection-color: white;
+}
+QComboBox {padding-right: 20px;}
+QAbstractSpinBox {padding-right: 18px;}
+QComboBox[omniFamily="action"] {border-radius: @actionRadius@;}
+QComboBox[omniFamily="toolbar"] {background: @primaryGlass@; border-radius: @toolbarRadius@; border-top-color: rgba(237,238,241,170);}
+QComboBox[omniFamily="cell"], QAbstractSpinBox[omniFamily="cell"] {border-radius: @cellRadius@;}
+QComboBox:hover:enabled, QAbstractSpinBox:hover:enabled {border-color: #aaaaae;}
+QComboBox:focus, QAbstractSpinBox:focus {border-color: #edeef1;}
+QComboBox:disabled, QAbstractSpinBox:disabled {color: #aaaab1; background: #303033; border-color: #535357;}
+QComboBox::drop-down {width: 20px; subcontrol-position: right; border: none; background: transparent;}
+QComboBox::down-arrow, QAbstractSpinBox::down-arrow {image: url(:/OmniTheme/down.svg); width: 9px; height: 6px;}
+QAbstractSpinBox::up-arrow {image: url(:/OmniTheme/up.svg); width: 9px; height: 6px;}
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {width: 16px; border: none; background: transparent;}
+QComboBox QAbstractItemView {
+    color: white; background: #323232; border: 1px solid #777777; padding: 3px;
+    selection-background-color: @purple@; selection-color: white;
+}
+QCheckBox {font: 9pt "Microsoft YaHei UI"; spacing: 6px;}
+QCheckBox::indicator {width: 14px; height: 14px; border-radius: 4px; background: #29292c; border: 1px solid #8b8b90;}
+QCheckBox::indicator:checked {background: @purple@; image: url(:/OmniTheme/check.svg); border-color: #cdcdd2;}
+QCheckBox::indicator:disabled {border-color: #606065;}
+QCheckBox::indicator:focus {border-color: white;}
+QCheckBox#volume_cbox::indicator {width: 30px; height: 18px; border: none; background: transparent; image: url(:/OmniTheme/switch-off.svg);}
+QCheckBox#volume_cbox::indicator:checked {image: url(:/OmniTheme/switch-on.svg);}
+QCheckBox#volume_cbox:focus {border: 1px solid #edeef1; border-radius: 5px;}
+QTabBar::tab {
+    font: 700 9pt "Microsoft YaHei UI"; background: @glass@; color: #eaeaea; border: 1px solid #626267;
+    border-top-color: #bebec2; border-top-left-radius: 10px; border-top-right-radius: 10px; min-height: 20px; padding: 2px 5px;
+}
+QTabBar::tab:hover:!selected:enabled {background: rgba(200,200,200,95);}
+QTabBar::tab:selected {background: @primaryGlass@; color: white; border-bottom: 2px solid #edeef1;}
+QTabBar::tab:disabled {background: #3a3a3c; color: #aaaab1; border-color: #555559;}
+QTabBar QToolButton {background: @purple@; color: white; border: 1px solid #aaaab1; border-radius: 6px;}
+QTabBar QToolButton:hover, QTabBar QToolButton:focus {background: #606065; border-color: white;}
+QTabBar#comMode::tab {background: @glass@; padding: 3px 7px; border-radius: 0;}
+QTabBar#comMode::tab:first {border-top-left-radius: @sectionRadius@; border-bottom-left-radius: @sectionRadius@;}
+QTabBar#comMode::tab:last {border-top-right-radius: @sectionRadius@; border-bottom-right-radius: @sectionRadius@;}
+QTabBar#comMode::tab:hover:!selected:enabled {background: rgba(200,200,200,95);}
+QTabBar#comMode::tab:selected {background: @primaryGlass@; color: white; border: 1px solid #909096; border-top-color: #edeef1;}
+QTabBar#comMode::tab:disabled {background: #363638; color: #aaaab1; border-color: #505054;}
+QTabBar#comMode::tab:selected:disabled {background: @wash@; color: #e7e7e7; border-color: #88888d;}
+QTableView {
+    font: 9pt "Microsoft YaHei UI"; background: #2e2f32; alternate-background-color: #393b3f;
+    color: #eeeeee; gridline-color: #494b4e; border: 1px solid #55575c;
+    selection-background-color: #466477; selection-color: white;
+}
+QHeaderView::section, QTableCornerButton::section {
+    font: 700 9pt "Microsoft YaHei UI"; background: @purple@; color: white;
+    border: none; border-right: 1px solid #686881; border-bottom: 2px solid #9696ad; padding: 3px;
+}

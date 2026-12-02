@@ -44,6 +44,15 @@ Model3D::Model3D()
     m_name = "unnamed";
 }
 
+Model3D::Model3D(vtkPolyData* normalized, std::string name, std::string sourceLabel,
+                 std::string orientation) : Model3D()
+{
+    m_polydata = normalized;
+    m_name = name;
+    m_path = sourceLabel;
+    m_orientation = orientation;
+}
+
 Model3D::~Model3D()
 {
 }
@@ -102,7 +111,8 @@ bool Model3D::loadFile(std::string path)
         filter->SetTransform(transform);
         filter->Update();
 
-        m_polydata->DeepCopy(filter->GetOutput());
+        // This one-shot filter is never updated again; retain its finished mesh.
+        m_polydata = filter->GetOutput();
     }
         
     return (m_polydata != nullptr && m_polydata->GetNumberOfPoints() > 0);

@@ -119,7 +119,6 @@ private:
 
     void loadConfig();
     void initWorker();
-    void applyTheme(QPushButton* btn, const QString& baseStyle, const QString& pressedStyle, bool extraBorders = false);
 
     // --- Sampling State ---
     bool m_isSampling = false;

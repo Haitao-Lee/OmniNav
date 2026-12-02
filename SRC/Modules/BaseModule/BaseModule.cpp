@@ -1,3 +1,4 @@
+#include "UiTheme.h"
 #include "BaseModule.h"
 #include <QMessageBox>
 #include <QCloseEvent>
@@ -7,7 +8,6 @@
 #include <QDebug>
 #include <QFile>
 #include <QCoreApplication>
-#include <QRegularExpression> 
 
 BaseModule::BaseModule(QWidget* parent)
     : QMainWindow(parent)
@@ -52,85 +52,39 @@ void BaseModule::initSplitters()
 
 void BaseModule::createActions()
 {
+    bindInformationButtons(ui.about_btn, ui.acknowledgement_btn,
+        tr("OmniNav is a research workstation for viewing CT images and 3D models, "
+           "placing landmarks, and working with navigation tools."));
+}
+
+void BaseModule::bindInformationButtons(QPushButton* about, QPushButton* credits,
+                                        const QString& introduction)
+{
+    auto* panel = about->parentWidget();
+    auto* detail = new QLabel(panel);
+    detail->setObjectName("moduleInformation");
+    detail->setTextFormat(Qt::PlainText);
+    detail->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    detail->setWordWrap(true);
+    detail->setMargin(8);
+    detail->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    panel->layout()->addWidget(detail);
+    detail->hide();
+    const auto bind = [detail](QPushButton* button, const QString& text) {
+        connect(button, &QPushButton::clicked, detail, [detail, text] {
+            if (!detail->isHidden() && detail->text() == text) detail->hide();
+            else { detail->setText(text); detail->show(); }
+        });
+    };
+    bind(about, introduction);
+    bind(credits, tr("OmniNav uses Qt for the interface, VTK for visualization, ITK and "
+        "GDCM for medical-image input, and Eigen for matrix calculations. "
+        "The optical tracking interface uses Northern Digital software."));
 }
 
 void BaseModule::initButton()
 {
-    const QString toolTipStyle =
-        "QToolTip {"
-        "color: black;"
-        "background-color: #ffffff;"
-        "border: 1px solid gray;"
-        "image: none;"
-        "}";
-
-    const QString textBaseStyle = 
-        "QPushButton{"
-        "background-color:rgba(77,77,115,136);"
-        "border-style:outset;"
-        "border-width:1px;"
-        "border-radius:10px;"
-        "border-color:rgba(255,255,255,30);"
-        "color:rgba(255,255,255,255);"
-        "padding:6px;"; 
-
-    const QString iconBaseStyle = 
-        "QPushButton{"
-        "background-color:rgba(77,77,115,136);"
-        "border-style:outset;"
-        "border-width:1px;"
-        "border-radius:15px;"
-        "border-color:rgba(255,255,255,30);"
-        "color:rgba(255,255,255,255);"
-        "padding:6px;"; 
-
-    const QString hoverStyle = 
-        "QPushButton:hover{"
-        "background-color:rgba(200,200,200,100);"
-        "border-color:rgba(255,255,255,200);"
-        "color:rgba(255,255,255,255);"
-        "}";
-
-    const QString pressedGreen = 
-        "QPushButton:pressed{"
-        "background-color:rgba(100,255,100,200);"
-        "border-color:rgba(255,255,255,30);"
-        "border-style:inset;"
-        "color:rgba(255,255,255,255);"
-        "}";
-
-    const QString pressedDark = 
-        "QPushButton:pressed{"
-        "background-color:rgba(20,20,20,0);"
-        "border-color:rgba(255,255,255,30);"
-        "border-style:inset;"
-        "color:rgba(255,255,255,255);"
-        "}";
-
-    auto applyTheme = [&](QPushButton* btn, const QString& baseStyle, const QString& pressedStyle, bool extraBorders) {
-        if (!btn) return;
-
-        QString finalStyle = baseStyle;
-
-        QString currentSheet = btn->styleSheet();
-        QRegularExpression regex("image\\s*:\\s*url\\([^)]+\\);", QRegularExpression::CaseInsensitiveOption);
-        QRegularExpressionMatch match = regex.match(currentSheet);
-        if (match.hasMatch()) {
-            finalStyle += match.captured(0);
-        }
-
-        if (extraBorders) {
-            finalStyle += "border-top:1px solid rgb(237, 238, 241);"
-                          "border-bottom:1px solid rgb(237, 238, 241);";
-        }
-        finalStyle += "}";
-
-        finalStyle += pressedStyle + hoverStyle + toolTipStyle;
-        btn->setStyleSheet(finalStyle);
-    };
-
-    if (ui.about_btn) applyTheme(ui.about_btn, textBaseStyle, pressedGreen, true);
-    if (ui.acknowledgement_btn) applyTheme(ui.acknowledgement_btn, textBaseStyle, pressedGreen, true);
+    UiTheme::controls(ui.centralwidget);
 }
 
 void BaseModule::closeEvent(QCloseEvent* event)

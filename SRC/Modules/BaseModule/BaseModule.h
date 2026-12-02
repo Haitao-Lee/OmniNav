@@ -23,6 +23,7 @@ public:
     };
 
 protected:
+    void bindInformationButtons(QPushButton* about, QPushButton* credits, const QString& introduction);
     virtual void initSplitters();
     virtual void createActions();
     virtual void initButton(); 

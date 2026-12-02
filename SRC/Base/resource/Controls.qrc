@@ -1,0 +1,23 @@
+<RCC>
+  <qresource prefix="/OmniTheme">
+    <file alias="actions/brush.svg">theme/actions/brush.svg</file>
+    <file alias="actions/calibrate.svg">theme/actions/calibrate.svg</file>
+    <file alias="actions/robot-panel.svg">theme/actions/robot-panel.svg</file>
+    <file alias="actions/project-contour.svg">theme/actions/project-contour.svg</file>
+    <file alias="actions/slice-planes.svg">theme/actions/slice-planes.svg</file>
+    <file alias="buttons.qss">theme/buttons.qss</file>
+    <file alias="fields.qss">theme/fields.qss</file>
+    <file alias="rails.qss">theme/rails.qss</file>
+    <file alias="bench.qss">theme/bench.qss</file>
+    <file alias="up.svg">theme/up.svg</file>
+    <file alias="down.svg">theme/down.svg</file>
+    <file alias="left.svg">theme/left.svg</file>
+    <file alias="right.svg">theme/right.svg</file>
+    <file alias="check.svg">theme/check.svg</file>
+    <file alias="switch-on.svg">theme/switch-on.svg</file>
+    <file alias="switch-off.svg">theme/switch-off.svg</file>
+    <file alias="refresh.svg">theme/refresh.svg</file>
+    <file alias="play.svg">theme/play.svg</file>
+    <file alias="stop.svg">theme/stop.svg</file>
+  </qresource>
+</RCC>

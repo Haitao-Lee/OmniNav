@@ -179,7 +179,7 @@ image: url(:/DataManager/segmentation.png);</string>
             </property>
             <property name="styleSheet">
              <string notr="true">background-color: rgb(120, 120, 120);
-image: url(:/DataManager/drawing_tools20.png);</string>
+image: url(:/OmniTheme/actions/brush.svg);</string>
             </property>
             <property name="text">
              <string/>
@@ -206,11 +206,11 @@ image: url(:/DataManager/drawing_tools20.png);</string>
              </font>
             </property>
             <property name="toolTip">
-             <string>callibration</string>
+             <string>Open optical tool calibration</string>
             </property>
             <property name="styleSheet">
              <string notr="true">background-color: rgb(120, 120, 120);
-image: url(:/DataManager/calibration.png);</string>
+image: url(:/OmniTheme/actions/calibrate.svg);</string>
             </property>
             <property name="text">
              <string/>
@@ -243,11 +243,11 @@ image: url(:/DataManager/calibration.png);</string>
              </font>
             </property>
             <property name="toolTip">
-             <string>connect to robotics</string>
+             <string>Open robot controls</string>
             </property>
             <property name="styleSheet">
              <string notr="true">background-color: rgb(120, 120, 120);
-image: url(:/DataManager/connect.png);</string>
+image: url(:/OmniTheme/actions/robot-panel.svg);</string>
             </property>
             <property name="text">
              <string/>
@@ -368,7 +368,7 @@ image: url(:/DataManager/3D.png);</string>
             </property>
             <property name="styleSheet">
              <string notr="true">background-color: rgb(120, 120, 120);
-image: url(:/DataManager/slice.png);</string>
+image: url(:/OmniTheme/actions/project-contour.svg);</string>
             </property>
             <property name="text">
              <string/>
@@ -399,7 +399,7 @@ image: url(:/DataManager/slice.png);</string>
             </property>
             <property name="styleSheet">
              <string notr="true">background-color: rgb(120, 120, 120);
-image: url(:/DataManager/visible.png);</string>
+image: url(:/OmniTheme/actions/slice-planes.svg);</string>
             </property>
             <property name="text">
              <string/>
@@ -1214,7 +1214,7 @@ border-radius: 8px;</string>
             </widget>
             <widget class="QWidget" name="tool_widget">
              <attribute name="title">
-              <string>tool</string>
+              <string>Tool</string>
              </attribute>
              <layout class="QVBoxLayout" name="verticalLayout_3" stretch="7,1">
               <property name="spacing">
@@ -1778,7 +1778,7 @@ background-color: rgb(50, 50, 50);</string>
               </font>
              </property>
              <property name="title">
-              <string>2D property</string>
+              <string>2D properties</string>
              </property>
              <layout class="QGridLayout" name="gridLayout" columnstretch="1,4">
               <property name="leftMargin">
@@ -1848,7 +1848,7 @@ background-color: rgb(50, 50, 50);</string>
            <item>
             <widget class="QGroupBox" name="groupBox_2">
              <property name="title">
-              <string>3D property</string>
+              <string>3D properties</string>
              </property>
              <layout class="QGridLayout" name="gridLayout_2" columnstretch="1,4">
               <property name="leftMargin">
@@ -1951,7 +1951,7 @@ background-color: rgb(50, 50, 50);</string>
                  <enum>Qt::RightToLeft</enum>
                 </property>
                 <property name="text">
-                 <string>Volumn</string>
+                 <string>Volume</string>
                 </property>
                 <property name="checked">
                  <bool>true</bool>
@@ -2035,6 +2035,7 @@ background-color: rgb(50, 50, 50);</string>
   </widget>
  </widget>
  <resources>
+  <include location="../../Base/resource/Controls.qrc"/>
   <include location="resource/DataManager.qrc"/>
  </resources>
  <connections/>

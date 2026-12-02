@@ -39,6 +39,18 @@ Image::Image(std::string filePath, std::string m_orientation)
     }
 }
 
+Image::Image(vtkImageData* normalized, std::string name, std::string age,
+             std::string sourceLabel, std::string orientation)
+    : m_path(sourceLabel), m_orientation(orientation), m_patientName(name), m_patientAge(age),
+      m_spacing{}, m_dimensions{}, m_origin{}, m_imageData(normalized)
+{
+    if (normalized) {
+        normalized->GetDimensions(m_dimensions);
+        normalized->GetSpacing(m_spacing);
+        normalized->GetOrigin(m_origin);
+    }
+}
+
 Image::~Image()
 {
 }
@@ -350,16 +362,18 @@ bool Image::loadFile()
         // Step 1: Flip the data content (equivalent to a 180-degree pixel matrix rotation).
         // ==========================================================
         
-        // Flip X.
-        vtkSmartPointer<vtkImageFlip> flipX = vtkSmartPointer<vtkImageFlip>::New();
-        flipX->SetInputData(tempImage);
-        flipX->SetFilteredAxis(0);
-        flipX->Update();
-        vtkSmartPointer<vtkImageData> step1 = flipX->GetOutput();
+        // Release the source volume before allocating the Y pass's output.
+        {
+            auto flipX = vtkSmartPointer<vtkImageFlip>::New();
+            flipX->SetInputData(tempImage);
+            flipX->SetFilteredAxis(0);
+            flipX->Update();
+            tempImage = flipX->GetOutput();
+        }
 
         // Flip Y.
         vtkSmartPointer<vtkImageFlip> flipY = vtkSmartPointer<vtkImageFlip>::New();
-        flipY->SetInputData(step1);
+        flipY->SetInputData(tempImage);
         flipY->SetFilteredAxis(1);
         flipY->Update();
         
@@ -504,10 +518,8 @@ std::bitset<3> Image::adjustActors(const double current_center[3])
         const int axis = (2 - i) % 3;
         if (!matrix || matrix->GetElement(axis, 3) == current_center[axis]) continue;
 
-        auto newMatrix = vtkSmartPointer<vtkMatrix4x4>::New();
-        newMatrix->DeepCopy(matrix);
-        newMatrix->SetElement(axis, 3, current_center[axis]);
-        reslice->SetResliceAxes(newMatrix);
+        // The slice and its overlays observe this matrix's modification time.
+        matrix->SetElement(axis, 3, current_center[axis]);
         changed.set(i);
     }
     return changed;

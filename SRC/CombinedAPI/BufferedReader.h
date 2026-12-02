@@ -44,6 +44,8 @@
 
 #include "Connection.h"
 
+class SystemCRC;
+
 /**
  * @brief This class reads little-endian binary data and provides methods to get typed data out.
  */
@@ -65,6 +67,10 @@ public:
 	 * @brief Returns a segment of the buffer as a string
 	 */
 	std::string getData(size_t start, size_t length) const;
+
+	// Check the wire bytes in place without exposing a pointer to mutable storage.
+	bool matchesCRC16(const SystemCRC& crc, size_t start, uint16_t length,
+	                  uint16_t expected) const;
 
 	/**
 	 * @brief Reads a specified number of bytes from the connection.

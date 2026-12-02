@@ -10,6 +10,9 @@ set(CMAKE_TOOLCHAIN_FILE "../../vcpkg/scripts/buildsystems/vcpkg.cmake" CACHE ST
 project(OmniNav VERSION 0.1.0 LANGUAGES CXX)
 
 option(OMNINAV_BUILD_RENDER_BENCHMARK "Build the hardware-free render benchmark" OFF)
+option(OMNINAV_ENABLE_COM_EFFECTOR "Use the STM32 COM end effector bench instead of legacy USB PWM" ON)
+option(OMNINAV_BUILD_COM_TESTS "Build the hardware-free COM end effector tests" OFF)
+option(OMNINAV_BUILD_JOG_TESTS "Build the hardware-free manual arm jog tests" OFF)
 
 add_definitions(-DWIN32_LEAN_AND_MEAN)
 add_definitions(-DNOMINMAX)
@@ -104,13 +107,33 @@ file(GLOB_RECURSE UI_FILES CONFIGURE_DEPENDS
 file(GLOB_RECURSE ALL_RESOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Base/*.qrc"
     "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Modules/*.qrc")
+# Bundle the original shell and viewer PNGs once, not via both identical manifests.
+list(REMOVE_ITEM ALL_RESOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Modules/DataManager/resource/Base.qrc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Modules/DataManager/resource/Display.qrc")
 
 # Collect all sources (recursive or grouped).
 file(GLOB SRC_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/SRC/*.cpp")
 file(GLOB HEAD_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/SRC/*.h")
+function(stage_ur_script target)
+    # Refresh the script even when it is the only file changed and the executable is not relinked.
+    add_custom_target(${target}RuntimeScript
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/SRC/NewUrAPI/URScript.script" "$<TARGET_FILE_DIR:${target}>/URScript.script"
+        VERBATIM)
+    add_dependencies(${target} ${target}RuntimeScript)
+endfunction()
+
 if(OMNINAV_BUILD_RENDER_BENCHMARK)
     list(REMOVE_ITEM SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/SRC/main.cpp")
     list(APPEND SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/RenderPerformance.cpp")
+    list(APPEND SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/UiSurfaceAudit.cpp")
+    list(APPEND SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/ViewerDetailAudit.cpp")
+    list(APPEND SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/PurePerformanceAudit.cpp")
+    list(APPEND SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/DataActionsAudit.cpp")
+    list(APPEND SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/WorkspaceActionsAudit.cpp")
+    list(APPEND SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/PaintGestureAudit.cpp")
 endif()
 
 # Collect sources for each submodule. 
@@ -137,6 +160,13 @@ file(GLOB PUNCROBOT_DRIVERS_SRC CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Modules/PunctureRobot/drivers/*.cpp"
 )
 file(GLOB PUNCROBOT_DRIVERS_HDR CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Modules/PunctureRobot/drivers/*.h")
+list(REMOVE_ITEM PUNCROBOT_DRIVERS_SRC "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Modules/PunctureRobot/drivers/main.c")
+if(OMNINAV_ENABLE_COM_EFFECTOR)
+    set(PUNCROBOT_DRIVERS_SRC "")
+else()
+    list(FILTER PUNCROBOT_SRC EXCLUDE REGEX "/ComEndEffector[^/]*\\.cpp$")
+    list(FILTER PUNCROBOT_HDR EXCLUDE REGEX "/ComEndEffector[^/]*\\.h$")
+endif()
 
 set(NDICAPI_SRC
     "${CMAKE_CURRENT_SOURCE_DIR}/SRC/ndicapi/ndicapi.cxx"
@@ -179,19 +209,100 @@ if(OMNINAV_BUILD_RENDER_BENCHMARK)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/render-benchmark"
     )
     enable_testing()
+    add_test(NAME OmniNav.PaintGestures COMMAND $<TARGET_FILE:${PROJECT_NAME}> --verify-paint-input)
+    set_tests_properties(OmniNav.PaintGestures PROPERTIES
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:${PROJECT_NAME}>" TIMEOUT 60)
+    add_test(NAME OmniNav.WorkspaceActions COMMAND $<TARGET_FILE:${PROJECT_NAME}> --verify-workspace)
+    set_tests_properties(OmniNav.WorkspaceActions PROPERTIES
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:${PROJECT_NAME}>" TIMEOUT 120)
+    add_test(NAME OmniNav.DataActions COMMAND $<TARGET_FILE:${PROJECT_NAME}> --verify-data-actions)
+    set_tests_properties(OmniNav.DataActions PROPERTIES
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:${PROJECT_NAME}>" TIMEOUT 90)
+    add_test(NAME OmniNav.PurePerformance COMMAND $<TARGET_FILE:${PROJECT_NAME}> --verify-pure)
+    set_tests_properties(OmniNav.PurePerformance PROPERTIES
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:${PROJECT_NAME}>" TIMEOUT 90)
     add_test(NAME OmniNav.OfflineAudit COMMAND $<TARGET_FILE:${PROJECT_NAME}>
         --verify --verify-next --verify-camera --verify-transport --verify-ownership
-        --verify-geometry)
+        --verify-geometry --verify-controls)
     set_tests_properties(OmniNav.OfflineAudit PROPERTIES
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
         TIMEOUT 90
     )
 endif()
 
+stage_ur_script(${PROJECT_NAME})
+
+if(OMNINAV_BUILD_JOG_TESTS)
+    enable_testing()
+    find_package(Qt5 REQUIRED COMPONENTS Test)
+    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    add_executable(OmniNavJogTest tests/ManualJogTest.cpp
+        SRC/Modules/PunctureRobot/ArmJogPad.cpp SRC/Modules/PunctureRobot/ArmJogPad.h
+        SRC/Modules/PunctureRobot/RobotWorker.cpp SRC/Modules/PunctureRobot/RobotWorker.h
+        SRC/Modules/PunctureRobot/PunctureRobot.ui ${UR_SRC} ${UR_HDR})
+    set_target_properties(OmniNavJogTest PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/jog-test"
+        AUTOUIC_SEARCH_PATHS "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Modules/PunctureRobot")
+    target_include_directories(OmniNavJogTest PRIVATE SRC/NewUrAPI SRC/Modules/PunctureRobot SRC/Modules/PunctureRobot/drivers)
+    target_compile_definitions(OmniNavJogTest PRIVATE OMNINAV_ENABLE_COM_EFFECTOR
+        JOG_PYTHON="${Python3_EXECUTABLE}" JOG_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/ur_jog_fixture.py"
+        JOG_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/SRC/NewUrAPI/URScript.script")
+    target_link_libraries(OmniNavJogTest PRIVATE Qt5::Widgets Qt5::Network Qt5::Test
+        Eigen3::Eigen spdlog::spdlog ws2_32)
+    stage_ur_script(OmniNavJogTest)
+    add_test(NAME OmniNav.ArmJog COMMAND OmniNavJogTest)
+    add_test(NAME OmniNav.ArmJogScript COMMAND "${Python3_EXECUTABLE}" -IB
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/ur_jog_fixture.py" check "$<TARGET_FILE_DIR:OmniNavJogTest>/URScript.script")
+    set_tests_properties(OmniNav.ArmJog PROPERTIES TIMEOUT 60
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1;QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
+endif()
+
+if(OMNINAV_BUILD_COM_TESTS)
+    enable_testing()
+    enable_language(C)
+    find_package(Qt5 REQUIRED COMPONENTS Test)
+    set(OMNINAV_CONTROL_SOURCE "" CACHE PATH "Original STM32 control demo for firmware tests")
+    if(NOT EXISTS "${OMNINAV_CONTROL_SOURCE}/Core/Src/control_demo.c")
+        message(FATAL_ERROR "Set OMNINAV_CONTROL_SOURCE to the original control project")
+    endif()
+    add_executable(OmniNavComTest
+        tests/ComEndEffectorTest.cpp
+        tests/ComFirmwareModel.c
+        firmware/com/control_com.c
+        SRC/Modules/PunctureRobot/ComEndEffectorWidget.cpp
+        SRC/Modules/PunctureRobot/ComEndEffectorWidget.h
+        SRC/Modules/PunctureRobot/ComEndEffectorWorkspace.cpp
+        SRC/Modules/PunctureRobot/ComEndEffectorWorkspace.h
+        SRC/Modules/PunctureRobot/ComEndEffectorPanel.cpp
+        SRC/Modules/PunctureRobot/ComEndEffectorHold.cpp
+        SRC/Modules/PunctureRobot/ComEndEffectorHold.h
+        SRC/Modules/PunctureRobot/ComEndEffectorPort.cpp
+        SRC/Modules/PunctureRobot/ComEndEffectorPort.h
+        SRC/Utils/UiTheme.cpp
+        SRC/Base/resource/Controls.qrc
+        "${OMNINAV_CONTROL_SOURCE}/Core/Src/control_demo.c"
+        "${OMNINAV_CONTROL_SOURCE}/Core/Src/control_motion.c")
+    set_target_properties(OmniNavComTest PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_include_directories(OmniNavComTest PRIVATE firmware/com SRC/Modules/PunctureRobot SRC/Utils
+        "${OMNINAV_CONTROL_SOURCE}/Core/Inc")
+    target_link_libraries(OmniNavComTest PRIVATE Qt5::Widgets Qt5::SerialPort Qt5::Test)
+    add_test(NAME OmniNav.ComBench COMMAND OmniNavComTest)
+    set(com_test_env "QT_QPA_PLATFORM=offscreen" "QT_FORCE_STDERR_LOGGING=1")
+    if(WIN32 AND IS_DIRECTORY "$ENV{SystemRoot}/Fonts")
+        # Qt 5's offscreen backend uses FreeType and does not discover Windows fonts itself.
+        list(APPEND com_test_env "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
+    endif()
+    set_tests_properties(OmniNav.ComBench PROPERTIES TIMEOUT 35 ENVIRONMENT "${com_test_env}")
+endif()
+
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     ndicapi_EXPORTS
     TIMEOUT_PERIOD=5000
 )
+if(OMNINAV_ENABLE_COM_EFFECTOR)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE OMNINAV_ENABLE_COM_EFFECTOR)
+    target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/firmware/com")
+endif()
 
 
 
@@ -230,13 +341,16 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     ${ITK_LIBRARIES}     # Link ITK libraries.
     ws2_32
 
-    "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Modules/PunctureRobot/drivers/libs/windows/x86_64/librockmong.lib"
 )
 
 
 # ==================== 2. Auto-Copy DLLs (.dll) ====================
 # Get all .dll files in the directory.
-file(GLOB WINDOWS_DLLS "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Modules/PunctureRobot/drivers/libs/windows/x86_64/*.dll")
+if(NOT OMNINAV_ENABLE_COM_EFFECTOR)
+    target_link_libraries(${PROJECT_NAME} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Modules/PunctureRobot/drivers/libs/windows/x86_64/librockmong.lib")
+    file(GLOB WINDOWS_DLLS "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Modules/PunctureRobot/drivers/libs/windows/x86_64/*.dll")
+endif()
 
 # After building the .exe, copy the .dll files.
 foreach(DLL_FILE ${WINDOWS_DLLS})
@@ -258,7 +372,6 @@ set(CONFIG_FILES
     "Modules/BaseModule/config.json:BaseModule_config.json"
     "Base/config.json:Base_config.json"
     "config.json:OmniNav_config.json"
-    "NewUrAPI/URScript.script:URScript.script"
 )
 
 foreach(FILE_MAP ${CONFIG_FILES})

@@ -40,6 +40,7 @@
 #include <stdexcept>
 
 #include "BufferedReader.h"
+#include "SystemCRC.h"
 
 BufferedReader::BufferedReader(Connection* connection)
 {
@@ -65,6 +66,14 @@ std::string BufferedReader::getData(size_t start, size_t length) const
 	if (start > buffer_.size() || length > buffer_.size() - start || length == 0)
 		return {};
 	return std::string(reinterpret_cast<const char*>(buffer_.data() + start), length);
+}
+
+bool BufferedReader::matchesCRC16(const SystemCRC& crc, size_t start, uint16_t length,
+                                 uint16_t expected) const
+{
+	if (start > buffer_.size() || length > buffer_.size() - start) return false;
+	const char* data = length ? reinterpret_cast<const char*>(buffer_.data() + start) : "";
+	return crc.calculateCRC16(data, length) == expected;
 }
 
 bool BufferedReader::readBytes(int numBytes)

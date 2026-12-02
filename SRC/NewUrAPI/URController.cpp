@@ -88,6 +88,7 @@ namespace URControllerInner {
 struct URController::impl {
 
     QString host;
+    URPorts ports;
     QTcpSocket *socket = nullptr;
     std::unique_ptr<DataStream> dataStream;
 
@@ -138,25 +139,29 @@ struct URController::impl {
         }
     }
 
-    void writeCmdPacket(PCmdPacketT packet) const {
+    PPacketT encodeCmdPacket(const CmdPacketT& cmd) const {
         static thread_local EasyDataIO dio;
         auto outPacket = std::make_shared<PacketT>();
         outPacket->type = URControllerInner::Packet::RTDE_DATA_PACKAGE;
         outPacket->initData(102);
         dio.SetBuffer(outPacket->getSpan());
         dio.Write(inputRecipeId); // 1 byte
-        dio.Write(packet->isTargetPose); // 1 byte
-        dio.Write(packet->moveType); // 4 bytes
-        for (const auto &value: packet->target) { // 6 * 8 = 48 bytes
+        dio.Write(cmd.isTargetPose); // 1 byte
+        dio.Write(cmd.moveType); // 4 bytes
+        for (const auto &value: cmd.target) { // 6 * 8 = 48 bytes
             dio.Write(value);
         }
-        dio.Write(packet->maxPosV); // 8 bytes
-        dio.Write(packet->maxAngV); // 8 bytes
-        dio.Write(packet->maxPosA); // 8 bytes
-        dio.Write(packet->maxAngA); // 8 bytes
-        dio.Write(packet->timeSlice); // 8 bytes
-        dio.Write(packet->pTerm); // 8 bytes
-        emit qThis->newOutPacket(outPacket);
+        dio.Write(cmd.maxPosV);
+        dio.Write(cmd.maxAngV);
+        dio.Write(cmd.maxPosA);
+        dio.Write(cmd.maxAngA);
+        dio.Write(cmd.timeSlice);
+        dio.Write(cmd.pTerm);
+        return outPacket;
+    }
+
+    void writeCmdPacket(PCmdPacketT packet) const {
+        emit qThis->newOutPacket(encodeCmdPacket(*packet));
     }
 
     PPacketT sendPacketAndGetReply(PPacketT packet) const {
@@ -229,6 +234,7 @@ struct URController::impl {
                 "runtime_state", // UINT32
                 "safety_mode", // INT32
                 "output_bit_register_64", // BOOL, is moving
+                "output_int_register_47", // Manual jog script readiness / one-use ticket.
         };
 
         static thread_local EasyBuffer buffer(1024);
@@ -246,8 +252,9 @@ struct URController::impl {
         auto reply = sendPacketAndGetReply(packet);
         if (!reply || reply->data_len < 1) return false;
         outputRecipeId = reply->data[0];
-        if (outputRecipeId == 0) {
-            SPDLOG_ERROR("Recipe invalid.");
+        const QByteArray types(reply->data.get() + 1, reply->data_len - 1);
+        if (outputRecipeId == 0 || types != "DOUBLE,VECTOR6D,VECTOR6D,VECTOR6D,VECTOR6D,VECTOR6D,VECTOR6D,VECTOR6D,VECTOR6D,VECTOR6D,VECTOR6D,INT32,UINT32,INT32,BOOL,INT32") {
+            SPDLOG_ERROR("Unsupported RTDE status recipe.");
             return false;
         }
 
@@ -284,8 +291,9 @@ struct URController::impl {
         auto reply = sendPacketAndGetReply(packet);
         if (!reply || reply->data_len < 1) return false;
         inputRecipeId = reply->data[0];
-        if (inputRecipeId == 0) {
-            SPDLOG_ERROR("Recipe invalid.");
+        const QByteArray types(reply->data.get() + 1, reply->data_len - 1);
+        if (inputRecipeId == 0 || types != "BOOL,INT32,DOUBLE,DOUBLE,DOUBLE,DOUBLE,DOUBLE,DOUBLE,DOUBLE,DOUBLE,DOUBLE,DOUBLE,DOUBLE,DOUBLE") {
+            SPDLOG_ERROR("Unsupported RTDE command recipe.");
             return false;
         }
 
@@ -293,14 +301,11 @@ struct URController::impl {
     }
 
     bool installProgram() const {
-        auto cmdPacket = std::make_shared<URControllerInner::cmdPacket>();
-        cmdPacket->moveType = 0;
-        writeCmdPacket(std::move(cmdPacket));
-        QCoreApplication::processEvents();
+        if (!writePacket(encodeCmdPacket(CmdPacketT{}))) return false;
 
-        auto sSocket = NetworkUtility::NewSocketAsClient(host, 30002);
+        auto sSocket = NetworkUtility::NewSocketAsClient(host, ports.script);
         if (!sSocket) {
-            SPDLOG_ERROR("Failed to connect URScript port {}.", 30002);
+            SPDLOG_ERROR("Failed to connect URScript port {}.", ports.script);
             return false;
         }
 
@@ -349,8 +354,8 @@ struct URController::impl {
         static thread_local EasyDataIO dio;
 
         if (realPacket->type != decltype(realPacket->type)::RTDE_DATA_PACKAGE) return;
-        // Recipe ID, timestamp, ten VECTOR6D fields, three status words, and BOOL.
-        constexpr int expectedBytes = 1 + 8 + 10 * 6 * 8 + 3 * 4 + 1;
+        // Recipe ID, timestamp, ten VECTOR6D fields, three status words, moving flag and jog ticket.
+        constexpr int expectedBytes = 1 + 8 + 10 * 6 * 8 + 3 * 4 + 1 + 4;
         if (realPacket->data_len != expectedBytes) {
             SPDLOG_WARN("RTDE status payload length does not match the negotiated recipe.");
             if (socket) socket->abort();
@@ -392,12 +397,17 @@ struct URController::impl {
         status->safety_mode = (URStatus::SafetyModeT) safetyModeValue;
 
         dio.Read(status->isMoving);
+        dio.Read(status->jogTicket);
 
         emit qThis->NewStatus(std::move(status));
     }
 
     void onNewStatus(PURStatusT status) {
         std::unique_lock lock(rwMu);
+        if (std::isfinite(status->timestamp) && status->timestamp >= 0 &&
+            (!lastStatus || status->timestamp > lastStatus->timestamp)) {
+            status->jogReceivedMs = ManualJog::now();
+        }
         lastStatus = std::move(status);
     }
 
@@ -421,10 +431,11 @@ struct URController::impl {
     }
 };
 
-URController::URController(const QString &host) :
+URController::URController(const QString &host, URPorts ports) :
         pImpl(std::make_unique<impl>()) {
     qRegisterMetaType<std::shared_ptr<URControllerInner::Packet>>();
     pImpl->host = host;
+    pImpl->ports = ports;
     pImpl->qThis = this;
 }
 
@@ -442,7 +453,7 @@ bool URController::Init(double frequency) {
     pImpl->isValid = true;
     auto closer = sg::make_scope_guard([&]() { pImpl->clearTransport(); });
 
-    auto pSocket = NetworkUtility::NewSocketAsClient(pImpl->host, 30004);
+    auto pSocket = NetworkUtility::NewSocketAsClient(pImpl->host, pImpl->ports.rtde);
     if (!pSocket) return false;
     pImpl->socket = pSocket.release();
     pImpl->socket->setParent(this);
@@ -644,13 +655,29 @@ void URController::MoveSpeedPosOnly(const RobotVector6& speed, double kp, double
 	pImpl->writeCmdPacket(std::move(cmdPacket));
 }
 
+bool URController::SendManualJog(const ManualJog::Command& c) {
+    using ManualJog::Action;
+    if (!pImpl->checkThread() || !pImpl->isValid || !pImpl->isSendingStatus || !pImpl->socket)
+        return false;
+    impl::CmdPacketT packet;
+    if (c.action == Action::Arm || c.action == Action::Pulse) {
+        if (!ManualJog::valid(c.axis, c.sign) || pImpl->socket->bytesToWrite() != 0 ||
+            (c.action == Action::Pulse && (c.ticket < 1 || c.ticket > ManualJog::kMaxTicket))) return false;
+        packet.moveType = c.action == Action::Arm ? ManualJog::kArm : ManualJog::kRun;
+        packet.isTargetPose = true;
+        packet.target[c.axis] = c.sign;  // Unit selector, never a pose or an unbounded speed.
+        packet.pTerm = c.ticket;
+    } else if (c.action != Action::Stop) return false;
+    return pImpl->writePacket(pImpl->encodeCmdPacket(packet));
+}
+
 void URController::Stop() {
     if (!pImpl->checkThread()) return;
 
     auto cmdPacket = std::make_shared<URControllerInner::cmdPacket>();
     cmdPacket->moveType = 0; // Stop motion.
+    // The same-thread packet writer already flushes. Do not dispatch another motion slot inside Stop().
     pImpl->writeCmdPacket(std::move(cmdPacket));
-    QCoreApplication::processEvents(); // Manually process the event loop so the command is sent.
 }
 
 bool URController::WaitForMotionEnd(std::chrono::milliseconds timeout) {

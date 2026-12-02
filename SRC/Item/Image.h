@@ -29,6 +29,8 @@
 class Image {
 public:
     explicit Image(std::string filePath, std::string m_orientation = "RAS");
+    Image(vtkImageData* normalized, std::string name, std::string age,
+          std::string sourceLabel, std::string orientation);
     ~Image();
 
     bool loadFile();

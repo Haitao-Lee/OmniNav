@@ -2,6 +2,7 @@
 #define SOPHIAR_URCONTROLLER_H
 
 #include "RobotTypes.h"
+#include "ManualJog.h"
 
 #include <memory>
 #include <span>
@@ -65,16 +66,19 @@ struct URStatus {
     RuntimeStatusT runtime_state;
     SafetyModeT safety_mode;
     bool isMoving;
+    int32_t jogTicket = 0;
+    ManualJog::Millis jogReceivedMs = -1;
 };
 using PURStatusT = std::shared_ptr<URStatus>;
 
 namespace URControllerInner { struct Packet; }
+struct URPorts { quint16 rtde = 30004, script = 30002; };
 Q_DECLARE_METATYPE(std::shared_ptr<URControllerInner::Packet>)
 
 class URController : public QObject {
 Q_OBJECT
 public:
-    explicit URController(const QString &host);
+    explicit URController(const QString &host, URPorts ports = {});
 
     ~URController();
 
@@ -96,7 +100,8 @@ public:
     static constexpr double v_tool_default = 0.25; // m/s
     static constexpr double time_slice_default = 0.008; // s
 
-    void Stop(); // Emergency stop.
+    void Stop(); // Software motion request, not a safety-rated emergency stop.
+    bool SendManualJog(const ManualJog::Command& command);
     RobotVector6 GetJointPos(); // Get the current joint positions.
 
     // Move using the move series commands.

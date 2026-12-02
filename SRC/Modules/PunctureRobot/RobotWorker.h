@@ -17,8 +17,9 @@ class RobotWorker : public QObject
     Q_OBJECT
 
 public:
-    explicit RobotWorker(QObject *parent = nullptr);
+    explicit RobotWorker(QObject *parent = nullptr, URPorts ports = {});
     ~RobotWorker();
+    std::shared_ptr<ManualJog::Hold> jogHold() const { return m_jogHold; }
 
 public slots:
     void init(); 
@@ -36,23 +37,25 @@ public slots:
                              double needleVel); 
 
     void setFreeDriveMode(bool enable);
-    void startJog(int axis, int direction);
-    void stopJog();
+    void checkManualJog();
+    void finishManualPress(quint64 id);
     void manualControlStepper(double velocity_mm_s);
 
 signals:
     void logMessage(QString msg);
     void robotConnStatus(bool connected);
+    void manualJogAvailable(bool available);
+    void manualJogIdle(quint64 id);
     void stepperConnStatus(bool connected);
     void robotPoseUpdated(double x, double y, double z, double rx, double ry, double rz);
     void punctureFinished(bool success);
 
 private slots:
     void onControlLoop();      
-    void onJogTimerTimeout();  
 
 private:
     URController* m_urRobot = nullptr;
+    URPorts m_ports;
     QString m_robotIp;
     int m_stepperSN = -1;
     
@@ -74,8 +77,17 @@ private:
     const double MOTOR_STEPS_PER_REV = 200.0;
     const double MOTOR_MICROSTEPS = 8.0;     
 
-    int m_currentJogAxis = -1;     
-    int m_currentJogDir = 0;       
+    std::shared_ptr<ManualJog::Hold> m_jogHold = std::make_shared<ManualJog::Hold>();
+    ManualJog::Session m_jog;
+    bool m_jogReady = false, m_jogSettling = false, m_freeDrive = false;
+    double m_jogStopStamp = -1;
+    quint64 m_releaseToAck = 0;
+    ManualJog::Millis m_jogCheckSince = -1;
+    ManualJog::Millis m_jogStopSince = -1;
+    bool m_jogMustReconnect = false;
+    void requestJogNeutral();
+    void stopManualJog();
+    void setJogReady(bool ready);
 
     // Helpers
     void driver_StepperMove(double velocity_mm_s); 

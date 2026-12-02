@@ -1,4 +1,5 @@
-﻿#include "Base.h"
+﻿#include "UiTheme.h"
+#include "Base.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -7,7 +8,7 @@
 #include <Eigen/Dense>
 #include <QCloseEvent>
 #include <QMessageBox>
-#include <QRegularExpression>
+#include <QIcon>
 #include <QIcon>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -65,20 +66,10 @@ Base::Base(QWidget *parent)
     : QMainWindow(parent)
 {
     ui.setupUi(this);
-    // Fix tooltip: remove 'image' from stylesheet, use setIcon() instead.
-    auto fixBtn = [](QPushButton* btn, const QString& iconPath) {
-        QString sheet = btn->styleSheet();
-        sheet.replace(QRegularExpression("image\\s*:\\s*url\\([^)]+\\);"), "");
-        btn->setStyleSheet(sheet);
-        btn->setIcon(QIcon(iconPath));
-        btn->setIconSize(QSize(40, 40));
-        btn->setMaximumWidth(65);
-    };
-    fixBtn(ui.file_btn, ":/Manubar/text.png");
-    fixBtn(ui.folder_btn, ":/Manubar/folder.png");
-    fixBtn(ui.save_btn, ":/Manubar/save.png");
-    fixBtn(ui.setting_btn, ":/Manubar/setting.png");
-    fixBtn(ui.cross_line_btn, ":/Manubar/cross_line.png");
+    ui.setting_btn->setToolTip(tr("Display settings"));
+    ui.save_btn->setToolTip(tr("Save workspace"));
+    ui.cross_line_btn->setToolTip(tr("Cycle crosshair display"));
+    UiTheme::controls(ui.centralwidget);
     loadConfig();
     init();
     createActions();
@@ -169,8 +160,9 @@ void Base::initSplitters()
 
     // --- Configure Menu Widget (Top Panel) ---
     if (ui.manu_widget->layout()) {
-        ui.manu_widget->layout()->setContentsMargins(0, 0, 0, 0);
-        ui.manu_widget->layout()->setSpacing(0);
+        ui.manu_widget->layout()->setContentsMargins(4, 3, 4, 3);
+        ui.manu_widget->layout()->setSpacing(3);
+        ui.manu_widget->setFixedHeight(UiTheme::metrics(UiTheme::Family::Toolbar).height + 6);
     }
 
     // --- Add widgets to Main Vertical Splitter ---
@@ -243,6 +235,13 @@ void Base::initVTKviews()
     // Sagittal (Green)
     m_uiDisplays[3]->getLabel()->setStyleSheet("color: green; background-color: transparent;");
     m_uiDisplays[3]->getLabel()->setText("Sagittal");
+
+    for (int i = 0; i < m_uiDisplays.size(); ++i) {
+        auto* bar = m_uiDisplays[i]->getUi().scrollbar;
+        const auto label = i == VIEW3D ? tr("3D volume opacity") : tr("%1 slice").arg(m_uiDisplays[i]->getLabel()->text());
+        bar->setAccessibleName(label);
+        bar->setToolTip(label);
+    }
 
     for(int i = 0; i < m_vtkRenderWindows.size(); ++i)
     {
@@ -552,6 +551,7 @@ void Base::onLayoutChanged(int index)
     if (!layout) return;
 
     m_viewMode = ALLWIN;
+    for (auto* display : m_uiDisplays) display->setViewMaximized(false);
 
     QWidget* win3D = ui.view_box1; 
     QList<QWidget*> others = { ui.view_box0, ui.view_box2, ui.view_box3 };
@@ -806,16 +806,11 @@ void Base::onZoomView0()
         ui.view_box0->show();
         requestRender({AXIAL});
 
-        if(m_uiDisplays[0]->getUi().zoom_btn) 
-            m_uiDisplays[0]->getUi().zoom_btn->setStyleSheet("image: url(:/Display/zoom_in.png);");
+        m_uiDisplays[0]->setViewMaximized(true);
 
     } else {
         m_viewMode = ALLWIN;
 
-        QString fullScreenStyle = "image: url(:/Display/full_screen.png);";
-        if(m_uiDisplays[0]->getUi().zoom_btn) 
-            m_uiDisplays[0]->getUi().zoom_btn->setStyleSheet(fullScreenStyle);
-            
         onLayoutChanged(ui.layout_cbb->currentIndex());
     }
 }
@@ -843,16 +838,11 @@ void Base::onZoomView1()
         ui.view_box1->show();
         requestRender({VIEW3D});
 
-        if(m_uiDisplays[1]->getUi().zoom_btn) 
-            m_uiDisplays[1]->getUi().zoom_btn->setStyleSheet("image: url(:/Display/zoom_in.png);");
+        m_uiDisplays[1]->setViewMaximized(true);
 
     } else {
         m_viewMode = ALLWIN;
 
-        QString fullScreenStyle = "image: url(:/Display/full_screen.png);";
-        if(m_uiDisplays[1]->getUi().zoom_btn) 
-            m_uiDisplays[1]->getUi().zoom_btn->setStyleSheet(fullScreenStyle);
-            
         onLayoutChanged(ui.layout_cbb->currentIndex());
     }
 }
@@ -880,16 +870,11 @@ void Base::onZoomView2()
         ui.view_box2->show();
         requestRender({CORNAL});
 
-        if(m_uiDisplays[2]->getUi().zoom_btn) 
-            m_uiDisplays[2]->getUi().zoom_btn->setStyleSheet("image: url(:/Display/zoom_in.png);");
+        m_uiDisplays[2]->setViewMaximized(true);
 
     } else {
         m_viewMode = ALLWIN;
 
-        QString fullScreenStyle = "image: url(:/Display/full_screen.png);";
-        if(m_uiDisplays[2]->getUi().zoom_btn) 
-            m_uiDisplays[2]->getUi().zoom_btn->setStyleSheet(fullScreenStyle);
-            
         onLayoutChanged(ui.layout_cbb->currentIndex());
     }
 }
@@ -917,16 +902,11 @@ void Base::onZoomView3()
         ui.view_box3->show();
         requestRender({SAGITA});
 
-        if(m_uiDisplays[3]->getUi().zoom_btn) 
-            m_uiDisplays[3]->getUi().zoom_btn->setStyleSheet("image: url(:/Display/zoom_in.png);");
+        m_uiDisplays[3]->setViewMaximized(true);
 
     } else {
         m_viewMode = ALLWIN;
 
-        QString fullScreenStyle = "image: url(:/Display/full_screen.png);";
-        if(m_uiDisplays[3]->getUi().zoom_btn) 
-            m_uiDisplays[3]->getUi().zoom_btn->setStyleSheet(fullScreenStyle);
-            
         onLayoutChanged(ui.layout_cbb->currentIndex());
     }
 }

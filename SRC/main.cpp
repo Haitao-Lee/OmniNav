@@ -1,4 +1,5 @@
-﻿#include <vtkAutoInit.h>
+﻿#include "UiTheme.h"
+#include <vtkAutoInit.h>
 VTK_MODULE_INIT(vtkRenderingOpenGL2)
 VTK_MODULE_INIT(vtkInteractionStyle)
 VTK_MODULE_INIT(vtkRenderingFreeType)
@@ -73,7 +74,7 @@ int main(int argc, char *argv[])
 
     // ================== ④ Qt/VTK miscellaneous setup. ==================
     qInstallMessageHandler(myMessageOutput);
-    app.setStyleSheet("QToolTip { color: black; background-color: #ffffff; border: 1px solid gray; image: none; }");
+    UiTheme::install(app);
 
     qRegisterMetaType<QMap<QString, QString>>("QMap<QString,QString>");
     qRegisterMetaType<QMap<int, QString>>("QMap<int,QString>");

@@ -7,9 +7,11 @@
 ![Qt](https://img.shields.io/badge/Qt-5.14.2-277A5B)
 ![VTK](https://img.shields.io/badge/VTK-8.2%20custom-A65B22)
 
-![OmniNav showing its data panel, three CT slice views, and a 3D view](docs/assets/omninav-synthetic.png)
+![OmniNav showing its classic toolbar, data panel, three CT slice views, and a 3D view](docs/assets/omninav-classic-glass.png)
 
 *OmniNav running with a generated CT-like volume and surface mesh. No patient data or connected hardware is shown.*
+
+The [control style guide](docs/review/UI_CONTROL_THEME.md) shows the original palette and the shared sizes used across the workstation.
 
 [What it does](#what-it-does) · [How it fits together](#how-it-fits-together) · [Build and run](#build-and-run) · [Verify the build](#verify-the-build) · [Known limits](#known-limits)
 
@@ -24,9 +26,42 @@
 | **Segmentation tools** | Threshold preview, paint overlays, and surface reconstruction. Preview changes do not replace or resample the source CT volume. |
 | **Data management** | Import images and meshes; organize landmarks, tracked tools, and coordinate transforms; import/export landmark and transform JSON. Invalid coordinate files are rejected before adding entries. |
 | **Optical navigation** | NDI Combined API connection and tool tracking, point sampling, landmark-based rigid registration, and tool calibration. Device and firmware compatibility require bench verification. |
-| **Robotic puncture research** | A module that interfaces with Universal Robots RTDE and a USB stepper controller. Motion safety, device identity, and disconnect behavior are separate from successful connection and display. |
+| **Robot and end effector** | **PunctureRobot** has two tabs in the same sidebar: **Robot arm** (UR RTDE) and **End effector** (independent STM32 COM bench). The CT and 3D views remain usable. The legacy USB PWM driver is a separate build option. |
 
-The **ElectromagneticNavigation** panel is a placeholder. It does not implement an active electromagnetic tracking pipeline.
+The **ElectromagneticNavigation** page provides information and acknowledgements, not an electromagnetic tracking connection.
+
+### Save and reopen a workspace
+
+1. Finish any active paint, threshold or measurement session. Use the **disk icon** on the main toolbar to save a local `.omnw` file.
+2. Start with an empty scene, before using any device controls. Use the **file icon** (not the folder icon) to open the workspace.
+3. The file embeds normalized CT voxels, mesh geometry (including previously unsaved reconstructions), landmarks and their appearance. It restores the active image, slice positions, display ranges, cameras, layout and 3D opacity without reading the original image or mesh paths.
+
+A workspace is not a backup of the original DICOM study. It can contain patient names and original path labels; it is not anonymized. Keep it on an appropriate local drive. Device connections, motion commands, optical tools and named transforms are not restored. An occupied scene is not silently replaced. See the [format and limits](SRC/Utils/WorkspaceActions.md).
+
+The **gear** opens display settings. The slider above the 3D view changes only volume opacity; the three CT sliders still scroll slices. Calibration and robot shortcuts open their respective panels without connecting to a device. The main toolbar retains its original artwork, the viewers use blue, the two-row tools use black, and the data tabs retain their red Add, Delete and Export icons.
+
+### Robot controls
+
+For manual arm motion, choose **PunctureRobot → Robot arm → Manual control**.
+The 12 existing buttons jog along or around the three robot base axes while
+held. See the [manual arm jog guide](docs/plan/ARM_MANUAL_JOG.md) for readiness,
+stop behavior, the matching robot script and the limits of offline testing.
+
+Choose **PunctureRobot → End effector**. Select the intended port and click
+**Connect** to read the controller state. A verified connection turns the
+button green. **Manual jog** independently moves the screw or belt while its
+direction button is held (v3 firmware). The limit per press is grouped with
+its axis name. **Sequence** shows the plan, settings
+and start button (v2 or v3). Switching modes never starts motion and requires a
+fresh confirmation. **Stop** stays in the same place. See the [COM guide](docs/plan/DUAL_AXIS_COM.md)
+for the two wiring profiles, travel limits and independent power cut-off.
+
+![Manual jog: verified green connection and separate screw and belt controls](docs/assets/end-effector-sidebar.png)
+
+![Sequence mode: same stop position with a plan preview and editable settings](docs/assets/end-effector-sequence.png)
+
+*Native Windows application shell and production panel with synthetic CT,
+mesh and simulated port COM42. No hardware is connected in this preview.*
 
 ### Data formats
 
@@ -78,12 +113,12 @@ flowchart LR
     ROB <-->|"Commands and feedback"| RW
     TRACKER["NDI tracker"] <-->|"Combined API"| NDI
     RW <-->|"RTDE"| UR["UR controller"]
-    RW <-->|"USB vendor SDK"| DRIVE["Stepper controller"]
+    ROB <-->|"Independent COM bench: v2 sequence / v3 jog and sequence"| MCU["STM32 end effector"]
 ```
 
 - **Display path:** image/mesh objects provide VTK pipelines. The UI batches redraw requests and skips hidden panes rather than refreshing every window for every change.
 - **Tracking path:** the NDI worker reads device responses. The navigation panel uses the samples for visualization, sampling, and calibration. The robot panel also consumes tracking data; display optimization must not thin or reorder that stream.
-- **Robot path:** `RobotWorker` owns device I/O for the UR controller and the separate stepper controller. A lost host connection is not proof that either device stopped.
+- **Robot path:** `RobotWorker` owns UR I/O. The embedded COM panel uses a separate serial session; opening the tab or connecting does not start motion. A lost link is not proof of a physical stop.
 - **Geometry path:** rigid registration requires at least three finite, non-collinear pairs with equal counts. Pairs are matched in the selected order. OmniNav shows the fit RMS in input units and asks before applying the result. A small fit RMS does not prove the pairs or coordinate frames are correct.
 
 ### Repository map
@@ -110,9 +145,10 @@ The checked setup is **Windows x64**, **Visual Studio 2022 (MSVC, Desktop develo
 | Qt | Qt **5.14.2** x64 MSVC build. CMake needs Widgets, Network, Core, Gui, and SerialPort. |
 | VTK | The verified build uses the project's **custom VTK 8.2.0** x64 Release installation with Qt/OpenGL support. A stock VTK build or different version is not a verified drop-in replacement. |
 | ITK, Eigen, Boost, spdlog | Supplied via vcpkg in the verified build. ITK **5.4.x** must provide the Common, IOImageBase, IOGDCM, IONIFTI, and ImageIntensity components. |
-| USB SDK | The top-level target links `librockmong.lib` from `SRC/Modules/PunctureRobot/drivers/libs/windows/x86_64/` and copies the DLLs found there. The vendor binaries are **not included in Git**; use an authorized x64 SDK copy. This link dependency also applies to the offline test build; no physical USB device is required to run the tests. |
+| USB SDK (legacy only) | With `-DOMNINAV_ENABLE_COM_EFFECTOR=OFF`, the target links `librockmong.lib` from `SRC/Modules/PunctureRobot/drivers/libs/windows/x86_64/`. The vendor binaries are **not included in Git**; use an authorized x64 SDK copy. The default COM build does not require this SDK. |
 
-Neither Linux nor a clean checkout without the external SDK and matching VTK build has been verified.
+Linux and a clean Windows machine without the matching Qt/VTK runtime have
+not been verified. Only the legacy USB PWM build requires the external USB SDK.
 
 ### Configure and build Release
 
@@ -130,7 +166,7 @@ cmake -S . -B build/app -G 'Visual Studio 17 2022' -A x64 `
 cmake --build build/app --config Release
 ```
 
-The executable is `build/app/Release/OmniNav.exe`. A successful build copies the JSON configurations, applicable USB DLLs, and `URScript.script` beside it. Keep application-local device settings out of commits.
+The executable is `build/app/Release/OmniNav.exe`. A successful build copies the JSON configurations, applicable legacy USB DLLs, and `URScript.script` beside it. Keep application-local device settings out of commits. For matching STM32 firmware, port setup and the bench acceptance procedure, see the [dual-axis COM guide](docs/plan/DUAL_AXIS_COM.md).
 
 ### Start with no devices
 
@@ -185,6 +221,7 @@ The audit requires a Windows desktop with OpenGL. It generates its own test imag
 | DICOM selection and registration | Single and selected series load as expected; ambiguous folders and unsupported oblique data are rejected. The test recovers a known rigid transform and rejects invalid point sets. |
 | Display correctness | Slice pixels and paint mask hashes; threshold preview against a full-volume reference; redraw targets; image switch and deletion; contour lifecycle; valid camera reset with no parallel-view-up warning. |
 | Transport and imports | Fragmented and consecutive frames, invalid lengths, byte order and disconnect handling; malformed numeric JSON does not partially update the project. |
+| Workspace controls | The production end-effector panel appears inside the main window alongside four populated imaging views. Port selection, buttons and feedback can be tested without hardware; see the [COM and UI review](docs/review/COM_AND_UI_REVIEW.md). |
 
 ### Performance examples
 
@@ -215,7 +252,7 @@ See the [cross-module audit](docs/review/CROSS_MODULE_AUDIT.md) and [transport a
 | Symptom | First check |
 | --- | --- |
 | CMake cannot find Qt or VTK | Check `Qt5_DIR` and `VTK_DIR`; both must point to the CMake package directories of the intended x64 builds. Configure a fresh build directory after changing either. |
-| Linker cannot find `librockmong.lib` | Supply the authorized Windows x64 vendor SDK at the expected path. Disabling robot panels at runtime does not remove this link dependency. |
+| Legacy build cannot find `librockmong.lib` | Supply the authorized Windows x64 vendor SDK at the expected path, or build with `-DOMNINAV_ENABLE_COM_EFFECTOR=ON` for the STM32 COM variant. |
 | Qt plugin or DLL startup error | Use the same Qt/VTK builds at runtime. Ensure the `platforms/qwindows.dll` plugin exists in the matching Qt plugin tree. |
 | DICOM folder has several sequences | Select a member of the intended series instead of the folder. Do not bypass geometry checks to make an unsupported scan appear axis-aligned. |
 | A legacy executable opens a white VTK output window | Verify which executable is actually being launched, then rebuild the current source. The current startup config routes VTK diagnostics to the console and the camera path checks view-up before reset. |

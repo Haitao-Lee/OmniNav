@@ -517,6 +517,21 @@ bool DataManager::deleteImage(int index)
 
     Image* img = m_images[index];
 
+    // A hidden preview or the last reconstruction may still own this volume
+    // after the user has switched to a different image.
+    const auto referencesImage = [img](vtkAlgorithm* filter) {
+        return filter && filter->GetNumberOfInputConnections(0) != 0 &&
+               filter->GetInputDataObject(0, 0) == img->getImageData().GetPointer();
+    };
+    if (index != m_currentVisualImageIndex && referencesImage(m_imageThreshold)) {
+        m_imageThreshold->SetInputData(nullptr);
+        m_imageThreshold->GetOutput()->ReleaseData();
+    }
+    if (index != m_currentVisualImageIndex && !m_thresholdActive) {
+        for (auto& slice : m_thresholdReslices)
+            if (referencesImage(slice)) slice->SetInputData(nullptr);
+    }
+
     if (m_currentVisualImageIndex == index) {
         ui.measure_btn->setChecked(false);
         m_currentVisualImageIndex = -1;
@@ -554,6 +569,7 @@ void DataManager::clearImageOverlays()
     emit signalSlicePlanesToggled(false);
     m_paintLabelmap = nullptr;
     m_imageThreshold->SetInputData(nullptr);
+    m_imageThreshold->GetOutput()->ReleaseData();
     for (int i = 0; i < 3; ++i) {
         m_thresholdOverlayActors[i] = nullptr;
         m_thresholdSliceMasks[i] = nullptr;
@@ -3136,7 +3152,7 @@ void DataManager::onPaintToggled(bool checked)
         }
 
         emit signalPaintToggled(true);
-        printInfo("Paint mode ON. Drag on 2D slices to paint. Brush radius: " + QString::number(m_brushRadius));
+        printInfo("Paint mode ON. Drag on 2D slices to paint. Brush radius: " + QString::number(kBrushRadius));
     } else {
         // Toggle off: ask to reconstruct
         QMessageBox::StandardButton reply = QMessageBox::question(
@@ -3298,9 +3314,8 @@ bool DataManager::paintSliceHit(int viewerIndex, const vtkProp* pickedProp, cons
     const int slice = viewerIndex == 0 ? 0 : viewerIndex == 2 ? 1 : viewerIndex == 3 ? 2 : -1;
     if (slice < 0) return false;
     const auto* image = m_images[m_currentVisualImageIndex];
-    const auto actors = image->getActors();
     const auto& reslices = image->getReslices();
-    if (viewerIndex >= static_cast<int>(actors.size()) || actors[viewerIndex].GetPointer() != pickedProp ||
+    if (!image->hasActor(viewerIndex, pickedProp) ||
         slice >= static_cast<int>(reslices.size()) || !reslices[slice] || !reslices[slice]->GetResliceAxes()) return false;
 
     // The mapper reports physical coordinates in the displayed 2D slice, not the input volume.
@@ -3340,7 +3355,17 @@ void DataManager::paintAtPosition(int, double worldPos[3])
     }
 
     // Each Y/Z row crosses the same integer sphere in one contiguous X span.
-    const int r = m_brushRadius;
+    constexpr int r = kBrushRadius;
+    // Exact integer half-width for each possible remaining squared radius.
+    static constexpr auto widths = [] {
+        std::array<int, kBrushRadius*kBrushRadius + 1> result{};
+        int half = 0;
+        for (int n = 0; n <= kBrushRadius*kBrushRadius; ++n) {
+            if ((half+1)*(half+1) <= n) ++half;
+            result[n] = half;
+        }
+        return result;
+    }();
     const int* maskExtent = m_paintLabelmap->GetExtent();
     for (int d = 0; d < 3; ++d) {
         extent[2*d] = std::max(extent[2*d], maskExtent[2*d]);
@@ -3358,8 +3383,7 @@ void DataManager::paintAtPosition(int, double worldPos[3])
             const vtkIdType y = static_cast<vtkIdType>(voxelIdx[1]) + dy;
             const int remaining = r*r - dz*dz - dy*dy;
             if (remaining < 0 || y < extent[2] || y > extent[3]) continue;
-            int half = r;
-            while (half*half > remaining) --half;
+            const int half = widths[remaining];
             const vtkIdType cx = voxelIdx[0];
             const auto left = std::max<vtkIdType>(extent[0], cx - half);
             const auto right = std::min<vtkIdType>(extent[1], cx + half);

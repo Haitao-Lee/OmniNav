@@ -2,6 +2,8 @@
 #include "WorkspaceActions.h"
 #include "OmniNav.h"
 #include <QApplication>
+#include <QCryptographicHash>
+#include <QElapsedTimer>
 #include <QDialog>
 #include <QFile>
 #include <QFileDialog>
@@ -11,12 +13,14 @@
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QtEndian>
 #include <vtkCellArray.h>
 #include <vtkPointData.h>
 #include <vtkFloatArray.h>
 #include <vtkNew.h>
 #include <vtkIdList.h>
 #include <vtkPoints.h>
+#include <vtkSphereSource.h>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -67,11 +71,12 @@ bool verifyWorkspaceActions(OmniNav& source,const QTemporaryDir& scratch)
     source.getUi().save_btn->click();
     if(!sawSave) return issue("toolbar Save does not open the workspace chooser");
 
-    vtkNew<vtkImageData> image; image->SetExtent(2,5,-1,1,4,6);
+    // Exercise both the small manifest and the large-block digest path.
+    vtkNew<vtkImageData> image; image->SetExtent(2,65,-1,62,4,19);
     image->SetSpacing(.625,1.375,2.25); image->SetOrigin(-51.125,7.25,33.875);
     image->AllocateScalars(VTK_SHORT,1);
     auto* vox=static_cast<short*>(image->GetScalarPointer());
-    for(vtkIdType i=0;i<image->GetNumberOfPoints();++i) vox[i]=short(i*23-719);
+    for(vtkIdType i=0;i<image->GetNumberOfPoints();++i) vox[i]=short((i*23)%4096-719);
     if(!dm->addWorkspaceImage(image,"Synthetic A","032Y","missing-DICOM-folder","RAS") ||
        !dm->addWorkspaceImage(image,"Synthetic B","unknown","missing-image.mha","IJK") ||
        !dm->activateWorkspaceImage(0) || !rail->isEnabled()) return issue("embedded image registration");
@@ -109,6 +114,16 @@ bool verifyWorkspaceActions(OmniNav& source,const QTemporaryDir& scratch)
     QString error; const auto file=scratch.filePath("roundtrip.omnw");
     if(!source.saveWorkspace(file,error)) return issue("save",error);
     const auto good=contents(file); if(good.size()<100) return issue("empty output");
+    const int manifest = good.indexOf('\n') + 1;
+    if (!manifest || manifest > good.size()-40) return issue("missing manifest header");
+    const auto length = qFromLittleEndian<quint64>(good.constData()+manifest);
+    if (length > static_cast<quint64>(good.size()-manifest-80)) return issue("bad manifest length");
+    const int volume = manifest + 40 + static_cast<int>(length);
+    const int payload = volume + 40;
+    const int size = static_cast<int>(image->GetNumberOfPoints()*sizeof(short));
+    if (good.size()-payload < size ||
+        good.mid(volume+8,32) != QCryptographicHash::hash(good.mid(payload,size),QCryptographicHash::Sha256))
+        return issue("volume checksum differs from original Qt implementation");
     // A partially updated producer must not publish an incomplete scene or silently
     // reconstruct its missing reslice geometry. Report the field, not patient metadata.
     {
@@ -128,7 +143,9 @@ bool verifyWorkspaceActions(OmniNav& source,const QTemporaryDir& scratch)
     OmniNav dest; auto restored=dest.getModule<DataManager>(); auto* destRail=opacity(dest);
     const auto damaged=scratch.filePath("corrupt.omnw"); auto corrupted=good;
     corrupted[corrupted.size()-1]=char(corrupted.at(corrupted.size()-1)^0x01);
-    for(const auto& data : {good.left(good.size()-10),corrupted,good+QByteArray("trailing")}) {
+    auto changedVoxel=good;
+    changedVoxel[payload+size-1]=char(changedVoxel.at(payload+size-1)^1);
+    for(const auto& data : {good.left(good.size()-10),corrupted,changedVoxel,good+QByteArray("trailing")}) {
         if(!writeBytes(damaged,data) || dest.openWorkspace(damaged,error) || !restored->getImages().empty() ||
             !restored->getMeshes().empty() || !restored->getLandmarks().empty()) return issue("corrupt file mutated destination");
     }
@@ -161,4 +178,48 @@ bool verifyWorkspaceActions(OmniNav& source,const QTemporaryDir& scratch)
     if(!QMetaObject::invokeMethod(&guarded,"noteWorkspaceDeviceUse") || guarded.openWorkspace(file,error) ||
         !guarded.getModule<DataManager>()->getImages().empty()) return issue("device use did not block restore");
     std::printf("workspace_roundtrip=1 workspace_atomic_save=1 workspace_device_guard=1 workspace_opacity_sync=1\n"); return true;
+}
+
+// Opt-in: a large synthetic fixture for comparing Release builds on the same host.
+// Keep file hashing and the full byte comparison outside the measured intervals.
+bool benchmarkWorkspaceIO(OmniNav& source, const QTemporaryDir& scratch) {
+    auto dm = source.getModule<DataManager>();
+    if (!dm || !scratch.isValid()) return false;
+    vtkNew<vtkImageData> image;
+    image->SetDimensions(512, 512, 192);
+    image->SetSpacing(.75, .75, 1.5);
+    image->AllocateScalars(VTK_SHORT, 1);
+    auto* voxels = static_cast<short*>(image->GetScalarPointer());
+    for (vtkIdType i = 0; i < image->GetNumberOfPoints(); ++i)
+        voxels[i] = static_cast<short>(i % 3072 - 1024);
+    vtkNew<vtkSphereSource> sphere;
+    sphere->SetThetaResolution(600);
+    sphere->SetPhiResolution(400);
+    sphere->Update();
+    double color[] = {.25, .5, .75};
+    if (!dm->addWorkspaceImage(image, "Synthetic", "", "", "IJK") ||
+        !dm->addWorkspaceMesh(sphere->GetOutput(), "Surface", "", "IJK", color, .75, true))
+        return issue("benchmark fixture");
+    const auto path = scratch.filePath("large.omnw");
+    QString error;
+    QElapsedTimer timer;
+    timer.start();
+    if (!source.saveWorkspace(path, error)) return issue("benchmark save", error);
+    const auto saveMs = timer.elapsed();
+    WorkspaceActions::Scene restored;
+    timer.restart();
+    if (!WorkspaceActions::read(path, restored, error)) return issue("benchmark read", error);
+    const auto readMs = timer.elapsed();
+    if (restored.images.size() != 1 || restored.meshes.size() != 1 ||
+        restored.images[0]->GetNumberOfPoints() != image->GetNumberOfPoints() ||
+        restored.images[0]->GetScalarType() != VTK_SHORT ||
+        std::memcmp(voxels, restored.images[0]->GetScalarPointer(), image->GetNumberOfPoints()*sizeof(short)) ||
+        restored.meshes[0]->GetNumberOfCells() != sphere->GetOutput()->GetNumberOfCells())
+        return issue("benchmark round trip");
+    QFile file(path);
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    if (!file.open(QIODevice::ReadOnly) || !digest.addData(&file)) return false;
+    std::printf("workspace_save_ms=%lld read_ms=%lld bytes=%lld sha256=%s\n",
+                saveMs, readMs, file.size(), digest.result().toHex().constData());
+    return true;
 }

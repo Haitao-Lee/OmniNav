@@ -43,6 +43,10 @@ public:
 
     vtkSmartPointer<vtkImageData> getImageData() const { return m_imageData; }
     std::vector<vtkSmartPointer<vtkProp>> getActors() const { return m_actors; }
+    bool hasActor(int view, const vtkProp* prop) const {
+        return view >= 0 && static_cast<size_t>(view) < m_actors.size() &&
+               m_actors[view].GetPointer() == prop;
+    }
     
     std::string getName() const { return m_patientName; }
     std::string getOrientation() const { return m_orientation; }

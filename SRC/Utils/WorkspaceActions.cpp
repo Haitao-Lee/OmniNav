@@ -1,11 +1,13 @@
 #include "WorkspaceActions.h"
 
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSysInfo>
 #include <QtEndian>
 #include <QXmlStreamReader>
@@ -15,6 +17,7 @@
 #include <vtkPointData.h>
 #include <vtkIdTypeArray.h>
 #include <vtkNew.h>
+#include <vtkObjectFactory.h>
 #include <vtkMatrix3x3.h>
 #include <vtkVersion.h>
 #include <vtkXMLPolyDataReader.h>
@@ -23,6 +26,10 @@
 #include <cmath>
 #include <limits>
 #include <new>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <bcrypt.h>
+#endif
 
 namespace WorkspaceActions {
 namespace {
@@ -169,14 +176,42 @@ bool validManifest(const QJsonObject& m, QString& error) {
     return true;
 }
 
+// The file format requires SHA-256 regardless of the available provider.
+// Keep small metadata and the sequence footer on Qt's original path.
+QByteArray blockDigest(const char* data, qint64 size) {
+#ifdef Q_OS_WIN
+    if (size >= 64 * 1024 && size <= (std::numeric_limits<ULONG>::max)()) {
+        BCRYPT_ALG_HANDLE provider = nullptr;
+        if (BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) {
+            const auto close = qScopeGuard([&] { BCryptCloseAlgorithmProvider(provider, 0); });
+            BCRYPT_HASH_HANDLE hash = nullptr;
+            if (BCRYPT_SUCCESS(BCryptCreateHash(provider, &hash, nullptr, 0, nullptr, 0, 0))) {
+                const auto destroy = qScopeGuard([&] { BCryptDestroyHash(hash); });
+                QByteArray result(32, Qt::Uninitialized);
+                // CNG declares its read-only input as PUCHAR.
+                auto* input = reinterpret_cast<PUCHAR>(const_cast<char*>(data));
+                if (BCRYPT_SUCCESS(BCryptHashData(hash, input, static_cast<ULONG>(size), 0)) &&
+                    BCRYPT_SUCCESS(BCryptFinishHash(hash, reinterpret_cast<PUCHAR>(result.data()), 32, 0)))
+                    return result;
+            }
+        }
+    }
+#endif
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    for (qint64 i = 0; i < size;) {
+        const int chunk = static_cast<int>(std::min(MiB, size-i));
+        hash.addData(data+i, chunk);
+        i += chunk;
+    }
+    return hash.result();
+}
+
 // Each block is length + SHA-256 + bytes. Check size against its role and
 // remaining file bytes before allocating; never derive paths from the manifest.
 bool put(QIODevice& out, QCryptographicHash& sequence, const char* data, qint64 n) {
     if (n<=0 || n>maxFile || out.pos()>maxFile-n-40) return false;
     const quint64 length = qToLittleEndian(static_cast<quint64>(n));
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    for (qint64 i=0;i<n;) { const int k=static_cast<int>(std::min(MiB,n-i)); hash.addData(data+i,k); i+=k; }
-    const auto digest=hash.result();
+    const auto digest=blockDigest(data,n);
     sequence.addData(reinterpret_cast<const char*>(&length),8); sequence.addData(digest);
     return out.write(reinterpret_cast<const char*>(&length),8)==8 && out.write(digest)==32 && out.write(data,n)==n;
 }
@@ -191,18 +226,47 @@ bool header(QFile& in, QCryptographicHash& sequence, qint64 limit, Block& b) {
     sequence.addData(b.digest); b.size=static_cast<qint64>(n); return true;
 }
 bool take(QFile& in, const Block& b, char* dst) {
-    QCryptographicHash hash(QCryptographicHash::Sha256);
     for (qint64 i=0;i<b.size;) {
         const int k=static_cast<int>(std::min(MiB,b.size-i));
         if (in.read(dst+i,k)!=k) return false;
-        hash.addData(dst+i,k); i+=k;
+        i+=k;
     }
-    return hash.result()==b.digest;
+    return blockDigest(dst,b.size)==b.digest;
 }
 bool arrayBlock(QFile& in, QCryptographicHash& sequence, qint64 limit, QByteArray& bytes) {
     Block b; if (!header(in,sequence,limit,b)) return false;
     bytes.resize(static_cast<int>(b.size)); return take(in,b,bytes.data());
 }
+
+#if VTK_MAJOR_VERSION == 8
+// VTK 8's public string accessors copy the whole XML document. Use the
+// one-shot filter's own storage; no borrowed view outlives its filter.
+class MeshReader final : public vtkXMLPolyDataReader {
+public:
+    static MeshReader* New();
+    vtkTypeMacro(MeshReader, vtkXMLPolyDataReader);
+    bool load(QFile& file, QCryptographicHash& sequence, QByteArray& view) {
+        Block block;
+        if (!header(file, sequence, maxMesh, block)) return false;
+        InputString.resize(static_cast<size_t>(block.size));
+        if (!take(file, block, InputString.data())) return false;
+        view = QByteArray::fromRawData(InputString.data(), static_cast<int>(block.size));
+        return true;
+    }
+};
+vtkStandardNewMacro(MeshReader);
+
+class MeshWriter final : public vtkXMLPolyDataWriter {
+public:
+    static MeshWriter* New();
+    vtkTypeMacro(MeshWriter, vtkXMLPolyDataWriter);
+    const std::string& bytes() const { return OutputString; }
+};
+vtkStandardNewMacro(MeshWriter);
+#else
+using MeshReader = vtkXMLPolyDataReader;
+using MeshWriter = vtkXMLPolyDataWriter;
+#endif
 
 template<class T> QJsonArray array(const T* p,int n) {
     QJsonArray a; for(int i=0;i<n;++i) a.append(p[i]); return a;
@@ -230,7 +294,12 @@ bool validMesh(vtkPolyData* mesh) {
 }
 
 bool meshEnvelope(const QByteArray& bytes, QJsonObject expected) {
-    QXmlStreamReader xml(bytes);
+    // Let Qt decode the XML incrementally rather than feeding it the full
+    // base64 document at once. The buffer shares the existing read-only bytes.
+    QBuffer input;
+    input.setData(bytes);
+    if (!input.open(QIODevice::ReadOnly)) return false;
+    QXmlStreamReader xml(&input);
     int files=0, pieces=0;
     while (!xml.atEnd()) {
         xml.readNext();
@@ -299,10 +368,14 @@ bool save(const QString& path,const Scene& scene,QString& error) try {
     for(size_t i=0;i<grids.size();++i)
         if(!put(out,sequence,static_cast<const char*>(scene.images[i]->GetScalarPointer()),grids[i].bytes)) return fail(error,"Cannot write the full image payload.");
     for (const auto& mesh : scene.meshes) {
-        vtkNew<vtkXMLPolyDataWriter> writer; writer->SetInputData(mesh);
+        vtkNew<MeshWriter> writer; writer->SetInputData(mesh);
         writer->SetDataModeToBinary(); writer->SetCompressor(nullptr); writer->WriteToOutputStringOn();
         if(!writer->Write() || writer->GetErrorCode()) return fail(error,"Cannot encode a mesh.");
-        auto bytes=writer->GetOutputString();
+#if VTK_MAJOR_VERSION == 8
+        const auto& bytes = writer->bytes();
+#else
+        const auto bytes = writer->GetOutputString();
+#endif
         if(bytes.size()>maxMesh || !put(out,sequence,bytes.data(),bytes.size())) return fail(error,"Cannot write the full mesh payload.");
     }
     if(out.pos()>maxFile-32 || out.write(sequence.result())!=32 || !out.commit()) return fail(error,out.errorString());
@@ -328,9 +401,19 @@ bool read(const QString& path,Scene& result,QString& error) try {
         next.images.push_back(img);
     }
     for(const auto& item:next.manifest["meshes"].toArray()) {
+        vtkNew<MeshReader> reader;
         QByteArray bytes; auto o=item.toObject();
-        if(!arrayBlock(in,sequence,maxMesh,bytes) || !meshEnvelope(bytes,o)) return fail(error,"Incomplete or invalid embedded mesh.");
-        vtkNew<vtkXMLPolyDataReader> reader; reader->ReadFromInputStringOn(); reader->SetInputString(bytes.toStdString());
+#if VTK_MAJOR_VERSION == 8
+        const bool loaded = reader->load(in, sequence, bytes);
+#else
+        const bool loaded = arrayBlock(in, sequence, maxMesh, bytes);
+#endif
+        if(!loaded || !meshEnvelope(bytes,o)) return fail(error,"Incomplete or invalid embedded mesh.");
+        reader->ReadFromInputStringOn();
+#if VTK_MAJOR_VERSION != 8
+        reader->SetInputString(bytes.toStdString());
+        bytes.clear();
+#endif
         bool vtkError=false; vtkNew<vtkCallbackCommand> observer; observer->SetClientData(&vtkError);
         observer->SetCallback([](vtkObject*,unsigned long,void* p,void*){*static_cast<bool*>(p)=true;});
         reader->AddObserver(vtkCommand::ErrorEvent,observer); reader->Update();

@@ -342,6 +342,9 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     ws2_32
 
 )
+if(WIN32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE bcrypt)
+endif()
 
 
 # ==================== 2. Auto-Copy DLLs (.dll) ====================

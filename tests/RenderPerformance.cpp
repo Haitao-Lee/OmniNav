@@ -610,6 +610,7 @@ int main(int argc, char** argv)
     window.show();
     drainEvents(400);
     if (args.contains("--verify-workspace")) return verifyWorkspaceActions(window, dir) ? 0 : 25;
+    if (args.contains("--bench-workspace")) return benchmarkWorkspaceIO(window, dir) ? 0 : 27;
     if (args.contains("--verify-paint-input")) return verifyPaintGestures(window) ? 0 : 26;
     auto manager = window.getModule<DataManager>();
     if (!manager || !manager->addImage(dir.filePath("synthetic.mha").toStdString())) {
@@ -620,7 +621,7 @@ int main(int argc, char** argv)
         return 4;
     }
     if (args.contains("--verify-pure")) {
-        return verifyPurePerformance(*manager, dir) ? 0 : 23;
+        return verifyPurePerformance(*manager, dir, *window.getVtkRenderWindows()[1]) ? 0 : 23;
     }
     if (!manager->add3Dmodel(dir.filePath("synthetic.stl").toStdString(), "IJK")) return 5;
     if (!QMetaObject::invokeMethod(&window, "onChangeVolumeVisualState", Q_ARG(bool, false))) {
@@ -884,6 +885,31 @@ int main(int argc, char** argv)
             !manager->loadOmniTransform(dir.filePath("matrix.json").toStdString()) ||
             manager->getOmniTransforms().size() != 1) return 20;
         std::puts("strict_json_import=1");
+
+        // No tracker is constructed. Differing raw and calibrated translations
+        // catch accidental changes to the displayed matrix source or formatting.
+        if (!manager->addTool(dir.filePath("synthetic.rom"))) return 28;
+        auto* tool = manager->getTools().front();
+        auto matrix = tool->getFinalMatrix();
+        if (!matrix) return 28;
+        matrix->Identity();
+        matrix->SetElement(0, 3, 12.25);
+        matrix->SetElement(1, 3, -5.5);
+        TrackedTool sample{};
+        sample.name = QString::fromStdString(tool->getName());
+        sample.portHandle = 7;
+        sample.matrix = Eigen::Matrix4d::Identity();
+        sample.error = .125;
+        sample.isVisible = true;
+        const QVector<TrackedTool> frame{sample};
+        if (!QMetaObject::invokeMethod(&window, "onUpdateNavigationInfo2DataManager",
+                                       Q_ARG(QVector<TrackedTool>, frame))) return 28;
+        auto* pos = ui.tool_tw->item(0, 7);
+        if (!pos || pos->text() != "T:[12.25, -5.50, 0.00]" ||
+            !pos->toolTip().contains("R1: [0.00, 1.00, 0.00, -5.50]") ||
+            !ui.tool_tw->item(0,8) || ui.tool_tw->item(0,8)->text() != "7" ||
+            !ui.tool_tw->item(0,9) || ui.tool_tw->item(0,9)->text() != "0.1250") return 28;
+        std::puts("synthetic_tracking_display=1");
     }
 
     if (app.arguments().contains("--verify") &&

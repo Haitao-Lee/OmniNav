@@ -207,9 +207,10 @@ void NDICombinedWorker::doTrackingWork() {
     for (const auto& tool : toolDataList) {
         int handle = tool.transform.toolHandle;
 
-        if (m_handleMap.contains(handle)) {
+        const auto name = m_handleMap.constFind(handle);
+        if (name != m_handleMap.cend()) {
             TrackedTool data;
-            data.name = m_handleMap[handle];
+            data.name = name.value();
             data.portHandle = handle;
             
             if (tool.transform.isMissing()) {

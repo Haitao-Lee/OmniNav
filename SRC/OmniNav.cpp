@@ -945,7 +945,12 @@ void OmniNav::onAddImage(Image* dicom, int row, int last)
     onResetCammera1();
 
     if (m_projectActive) initProjectPipelines();
-    if (m_slicePlanesActive) onSlicePlanesToggled(true);
+    if (m_slicePlanesActive) {
+        onSlicePlanesToggled(true);
+    } else {
+        // Hidden plane mappers would otherwise retain the previous CT pipeline.
+        for (auto& plane : m_slicePlaneActors) plane = nullptr;
+    }
     updateViews();
 }
 
@@ -1249,22 +1254,13 @@ void OmniNav::onUpdateNavigationInfo2DataManager(const QVector<TrackedTool>& too
                 table->setItem(row, 7, transItem);
             }
 
-            // Prefer the calibrated matrix from toolCache (FinalMatrix).
-            double displayMatrix[4][4];
-            // Default to the raw data.
-            for(int i=0; i<4; i++) 
-                for(int j=0; j<4; j++) 
-                    displayMatrix[i][j] = data.matrix(i,j);
-
-            // If the cache has data (usually does), override with the processed (flip/pivot) matrix.
-            if (Tool* tool = toolCache.value(data.name)) {
-                vtkMatrix4x4* finalMat = tool->getFinalMatrix(); 
-                if (finalMat) {
-                    for(int i=0; i<4; i++) 
-                        for(int j=0; j<4; j++) 
-                            displayMatrix[i][j] = finalMat->GetElement(i,j);
-                }
-            }
+            // Snapshot only the displayed rows before changing any table item.
+            Tool* tool = toolCache.value(data.name);
+            const auto finalMat = tool ? tool->getFinalMatrix() : vtkSmartPointer<vtkMatrix4x4>{};
+            double displayMatrix[3][4];
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 4; ++j)
+                    displayMatrix[i][j] = finalMat ? finalMat->GetElement(i,j) : data.matrix(i,j);
 
             QString posStr = QString("T:[%1, %2, %3]")
                              .arg(displayMatrix[0][3], 0, 'f', 2)

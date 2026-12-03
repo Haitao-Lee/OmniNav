@@ -196,7 +196,7 @@ private:
 
     // Paint tool state
     bool m_paintActive = false;
-    int m_brushRadius = 5;
+    static constexpr int kBrushRadius = 5;
     vtkSmartPointer<vtkImageData> m_paintLabelmap;
     vtkSmartPointer<vtkImageMapToColors> m_paintColorMap[3];
     vtkSmartPointer<vtkImageActor> m_paintOverlayActors[3];

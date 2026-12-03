@@ -29,3 +29,49 @@ two-pass reference, checks JSON export bytes, and exercises CRC bounds and error
 Use the Release CTest cases `OmniNav.PurePerformance` and `OmniNav.OfflineAudit`
 in the render-benchmark build. The application build has independent simulated
 arm and COM tests. Timings are informational; correctness checks are pass/fail.
+
+## Workspace I/O follow-up (2026-12-03)
+
+Baseline: `b5f8054`, with the same opt-in benchmark added to both builds.
+Run `OmniNavRenderBenchmark.exe --bench-workspace` from the isolated Release
+audit directory. The fixture is a 512 x 512 x 192 signed-short image and a
+synthetic sphere. No patient files or devices are needed. Each run uses a
+fresh process and temporary directory. Results below are medians of three
+runs per build on this Windows workstation.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Save the scene | 1,928 ms | 780 ms |
+| Read, verify and decode (before UI reconstruction) | 2,094 ms | 857 ms |
+| Process peak working set during the benchmark | 688.71 MiB | 643.51 MiB |
+| File size | 128,686,750 bytes | 128,686,750 bytes |
+
+All six files had SHA-256
+`2543b37e947773643a4f79fb46cdca9c0a2d94bce6791663fc3030e3c1712a55`.
+The test checks every voxel after reading and hashes the complete file outside
+the timed intervals. The peak includes Qt, VTK, fixture creation and readback;
+it is not an estimate of steady-state memory or rendering speed.
+
+Large blocks use Windows SHA-256 when available, with Qt as the fallback.
+The file layout, checksums, validation and atomic replacement are unchanged.
+On VTK 8 the XML reader and writer reuse their own mesh buffers instead of
+copying entire serialized strings. Qt checks the XML through a read-only
+buffer. Other VTK versions retain the public string APIs and were not timed.
+The regular workspace test compares a large block against Qt's digest and
+rejects an altered voxel, a damaged footer, truncated input and trailing data.
+
+## Image lifetime and interactive work
+
+- Switching from A to B with the 3D planes hidden used to leave A connected
+  to the hidden plane mappers. The last threshold reconstruction and disabled
+  preview could also retain A after its row was deleted. The regression test
+  reproduced this with a VTK weak pointer. It now checks release after deletion,
+  retention of the existing mesh and a fresh reconstruction on B. It compares
+  rendered meshes at the same stage because the first render adds VTK metadata.
+- Brush picking checks one actor instead of copying the actor list for every
+  mouse event. A compile-time table gives the exact integer sphere widths.
+  Stroke timing, radius, coordinate mapping and notification rules are unchanged.
+- The optical receiver looks up each handle once without detaching the shared
+  map. The table takes only the three displayed rows of the chosen transform.
+  A synthetic frame checks the position, tooltip, handle and numeric error text.
+  No polling interval, packet format, frame ordering or motion logic changed.

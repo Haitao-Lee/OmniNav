@@ -20,6 +20,7 @@
 #include <vtkMarchingCubes.h>
 #include <vtkNew.h>
 #include <vtkPolyDataWriter.h>
+#include <vtkRenderWindow.h>
 #include <vtkSTLReader.h>
 #include <vtkTransform.h>
 #include <vtkTransformPolyDataFilter.h>
@@ -50,7 +51,8 @@ bool reconstruct(DataManager& manager, const char* method) {
 }
 }
 
-bool verifyPurePerformance(DataManager& manager, const QTemporaryDir& fixtures) {
+bool verifyPurePerformance(DataManager& manager, const QTemporaryDir& fixtures,
+                           vtkRenderWindow& volumeView) {
     QTemporaryDir scan;
     QDir d(scan.path());
     if (!scan.isValid() || !d.mkdir("nested.dcm")) return false;
@@ -207,5 +209,27 @@ bool verifyPurePerformance(DataManager& manager, const QTemporaryDir& fixtures) 
         !reconstruct(manager, "onThresholdToggled") || manager.getMeshes().size() != 3 ||
         expected.isEmpty() || expected != meshHash(manager.getMeshes().back()->getPolydata())) return false;
     std::printf("threshold_mesh_sha256=%s\n", expected.constData());
-    return true;
+    threshold->SetInputData(nullptr);
+    // The first render adds VTK array metadata. Compare like-for-like, keeping
+    // the complete serialized data (including metadata) in both comparisons.
+    volumeView.Render();
+    const auto rendered = meshHash(manager.getMeshes().back()->getPolydata());
+    vtkWeakPointer<vtkImageData> oldVolume = manager.getImages().front()->getImageData().GetPointer();
+    manager.signalSlicePlanesToggled(true);
+    manager.signalSlicePlanesToggled(false);
+    if (!manager.addImage(fixtures.filePath("synthetic.mha").toStdString()) ||
+        !manager.activateWorkspaceImage(1) || !manager.deleteImage(0)) return false;
+    QApplication::processEvents();
+    std::printf("deleted_volume_released=%d\n", !oldVolume.GetPointer());
+    volumeView.Render();
+    if (oldVolume.GetPointer() || rendered.isEmpty() ||
+        meshHash(manager.getMeshes().back()->getPolydata()) != rendered) return false;
+    // Recreate both pipelines for the remaining image after releasing the old one.
+    manager.signalSlicePlanesToggled(true);
+    manager.signalSlicePlanesToggled(false);
+    if (!QMetaObject::invokeMethod(&manager, "onThresholdToggled", Q_ARG(bool, true)) ||
+        !reconstruct(manager, "onThresholdToggled") || manager.getMeshes().size() != 4) return false;
+    const auto rebuilt = meshHash(manager.getMeshes().back()->getPolydata());
+    std::printf("rebuilt=%s\n", rebuilt.constData());
+    return rebuilt == expected;
 }

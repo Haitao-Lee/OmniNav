@@ -53,6 +53,7 @@ private:
     void loadConfig();
     void addModule();
     void createActions();
+    void setupElectromagneticNavigation();
     void chooseWorkspaceSave();
     void showDisplaySettings();
     void setDisplayColors(const QColor& top, const QColor& bottom);

@@ -51,6 +51,7 @@
 #include "DataActionsAudit.h"
 #include "WorkspaceActionsAudit.h"
 #include "PaintGestureAudit.h"
+#include "ElectromagneticNavigationAudit.h"
 #include "UiTheme.h"
 #include "BufferedReader.h"
 #include "SystemCRC.h"
@@ -574,6 +575,7 @@ int main(int argc, char** argv)
     QSurfaceFormat::setDefaultFormat(format);
     QApplication app(argc, argv);
     UiTheme::install(app);
+    if (app.arguments().contains("--verify-em")) return verifyElectromagneticNavigation() ? 0 : 28;
     if (app.arguments().contains("--verify-data-actions")) return verifyDataActions() ? 0 : 24;
     if (app.arguments().contains("--verify-geometry")) {
         const bool passed = verifyGeometry();
@@ -588,12 +590,14 @@ int main(int argc, char** argv)
         if (app.arguments().size() == 2) return 0;
     }
 
-    // Refuse to construct any hardware module, even if the test config was replaced.
+    // Refuse optical/robot modules even if the test config was replaced.
+    const bool emScene = app.arguments().contains("--verify-em-scene");
+    QJsonArray modules{QStringLiteral("DataManager")};
+    if (emScene) modules.append(QStringLiteral("ElectromagneticNavigation"));
     QFile config(app.applicationDirPath() + "/OmniNav_config.json");
     if (!config.open(QIODevice::ReadOnly) ||
-        QJsonDocument::fromJson(config.readAll()).object()["modules"].toArray() !=
-            QJsonArray{QStringLiteral("DataManager")}) {
-        std::fprintf(stderr, "Benchmark requires a DataManager-only config.\n");
+        QJsonDocument::fromJson(config.readAll()).object()["modules"].toArray() != modules) {
+        std::fprintf(stderr, "Benchmark requires its isolated test config.\n");
         return 1;
     }
 
@@ -609,6 +613,7 @@ int main(int argc, char** argv)
     if (qEnvironmentVariableIsSet("OMNINAV_QA_HIDDEN")) window.setAttribute(Qt::WA_DontShowOnScreen);
     window.show();
     drainEvents(400);
+    if (emScene) return verifyElectromagneticScene(window) ? 0 : 29;
     if (args.contains("--verify-workspace")) return verifyWorkspaceActions(window, dir) ? 0 : 25;
     if (args.contains("--bench-workspace")) return benchmarkWorkspaceIO(window, dir) ? 0 : 27;
     if (args.contains("--verify-paint-input")) return verifyPaintGestures(window) ? 0 : 26;

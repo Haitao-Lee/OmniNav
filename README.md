@@ -1,6 +1,6 @@
 # OmniNav
 
-**A Windows research workstation for medical image visualization, optical navigation, and robotic puncture development.**
+**A Windows research workstation for medical image visualization, optical and electromagnetic navigation, and robotic puncture development.**
 
 ![Windows x64](https://img.shields.io/badge/Windows-x64-2454A4)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-2454A4)
@@ -26,9 +26,13 @@ The [control style guide](docs/review/UI_CONTROL_THEME.md) shows the original pa
 | **Segmentation tools** | Threshold preview, paint overlays, and surface reconstruction. Preview changes do not replace or resample the source CT volume. |
 | **Data management** | Import images and meshes; organize landmarks, tracked tools, and coordinate transforms; import/export landmark and transform JSON. Invalid coordinate files are rejected before adding entries. |
 | **Optical navigation** | NDI Combined API connection and tool tracking, point sampling, landmark-based rigid registration, and tool calibration. Device and firmware compatibility require bench verification. |
+| **Electromagnetic navigation** | An independent Aurora-compatible TCP/IP path and offline demo, with sensor readout, pivot calibration, point sampling, CT registration, and an optional 3D tip marker. Live hardware compatibility requires bench verification. |
 | **Robot and end effector** | **PunctureRobot** has two tabs in the same sidebar: **Robot arm** (UR RTDE) and **End effector** (independent STM32 COM bench). The CT and 3D views remain usable. The legacy USB PWM driver is a separate build option. |
 
-The **ElectromagneticNavigation** page provides information and acknowledgements, not an electromagnetic tracking connection.
+The [electromagnetic navigation guide](docs/plan/ELECTROMAGNETIC_NAVIGATION.md)
+explains the offline demo, the matching optical-style sidebar, and the limits of the live TCP/IP path.
+
+![Electromagnetic navigation in the OmniNav workbench, with synthetic CT and a cyan demo tip](docs/assets/electromagnetic-navigation.png)
 
 ### Save and reopen a workspace
 
@@ -214,7 +218,7 @@ cmake --build build/offline-audit --config Release
 ctest --test-dir build/offline-audit -C Release --output-on-failure
 ```
 
-The audit requires a Windows desktop with OpenGL. It generates its own test images, meshes, DICOM series, and JSON files. Network checks are local loopback only. The benchmark exits before creating the application window if the configuration includes any device module.
+The audit requires a Windows desktop with OpenGL. It generates its own test images, meshes, DICOM series, and JSON files. Network checks are local loopback only. The general benchmark requires Data Manager only; the separate EM scene test accepts Data Manager and only the EM module, and uses its offline demo without connecting to hardware.
 
 | Check | What it verifies offline |
 | --- | --- |

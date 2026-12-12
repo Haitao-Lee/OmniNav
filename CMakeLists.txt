@@ -134,6 +134,7 @@ if(OMNINAV_BUILD_RENDER_BENCHMARK)
     list(APPEND SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/DataActionsAudit.cpp")
     list(APPEND SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/WorkspaceActionsAudit.cpp")
     list(APPEND SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/PaintGestureAudit.cpp")
+    list(APPEND SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/ElectromagneticNavigationAudit.cpp")
 endif()
 
 # Collect sources for each submodule. 
@@ -203,12 +204,19 @@ add_executable(${PROJECT_NAME}
     ${UI_FILES} ${ALL_RESOURCES}
 )
 
+# The EM and optical pages share one Designer form.
+set_property(TARGET ${PROJECT_NAME} PROPERTY AUTOUIC_SEARCH_PATHS
+    "${CMAKE_CURRENT_SOURCE_DIR}/SRC/Modules/OpticalNavigation")
+
 if(OMNINAV_BUILD_RENDER_BENCHMARK)
     set_target_properties(${PROJECT_NAME} PROPERTIES
         OUTPUT_NAME OmniNavRenderBenchmark
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/render-benchmark"
     )
     enable_testing()
+    add_test(NAME OmniNav.ElectromagneticNavigation COMMAND $<TARGET_FILE:${PROJECT_NAME}> --verify-em)
+    set_tests_properties(OmniNav.ElectromagneticNavigation PROPERTIES
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:${PROJECT_NAME}>" TIMEOUT 45)
     add_test(NAME OmniNav.PaintGestures COMMAND $<TARGET_FILE:${PROJECT_NAME}> --verify-paint-input)
     set_tests_properties(OmniNav.PaintGestures PROPERTIES
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:${PROJECT_NAME}>" TIMEOUT 60)

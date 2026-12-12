@@ -21,6 +21,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSignalBlocker>
+#include <QSet>
 #include <QDebug>
 #include <vtkVolumeCollection.h>
 #include <vtkImageActor.h>
@@ -297,6 +298,7 @@ void OmniNav::createActions()
         connect(dataManager.get(), &DataManager::signalResetCamera, this, &OmniNav::onResetCamera);
     }
 
+    setupElectromagneticNavigation();
     auto opticalNavigation = getModule<OpticalNavigation>();
     if (opticalNavigation) {
         connect(opticalNavigation.get(), &OpticalNavigation::reqConnectDevice, this, &OmniNav::noteWorkspaceDeviceUse);
@@ -471,6 +473,78 @@ void OmniNav::createActions()
     }
 }
 
+
+void OmniNav::setupElectromagneticNavigation()
+{
+    const auto em = getModule<ElectromagneticNavigation>();
+    if (!em) return;
+    connect(em.get(), &ElectromagneticNavigation::hardwareConnectionRequested,
+            this, &OmniNav::noteWorkspaceDeviceUse);
+    const auto data = getModule<DataManager>();
+    if (data) {
+        em->setTargetSource([manager = data.get()](const QString& group) {
+            ElectromagneticNavigation::Targets targets;
+            const int row = manager->getCurrentVisualImageIndex();
+            const auto& images = manager->getImages();
+            if (group.isEmpty() || row < 0 || row >= static_cast<int>(images.size())) return targets;
+            targets.image = images[row];
+            targets.group = group;
+            for (const auto* point : manager->getLandmarks()) {
+                if (!point || QString::fromStdString(point->getPointset()) != group) continue;
+                if (targets.points.size() == 128 || !point->getActor()) return ElectromagneticNavigation::Targets{};
+                const double* p = point->getCoordinates();
+                double local[] = {p[0], p[1], p[2], 1.0}, world[4];
+                point->getActor()->GetMatrix()->MultiplyPoint(local, world);
+                if (!std::isfinite(world[3]) || world[3] == 0) return ElectromagneticNavigation::Targets{};
+                const Eigen::Vector3d xyz(world[0] / world[3], world[1] / world[3], world[2] / world[3]);
+                if (!xyz.allFinite()) return ElectromagneticNavigation::Targets{};
+                targets.points.push_back(xyz);
+            }
+            return targets;
+        });
+        const auto refreshGroups = [page = em.get(), manager = data.get()] {
+            QStringList groups;
+            QSet<QString> seen;
+            for (const auto* point : manager->getLandmarks()) {
+                if (!point) continue;
+                const auto name = QString::fromStdString(point->getPointset());
+                if (!seen.contains(name)) { seen.insert(name); groups.append(name); }
+            }
+            page->updateTargetGroups(groups);
+        };
+        connect(data.get(), &DataManager::signalAddLandmark, em.get(), refreshGroups);
+        connect(data.get(), &DataManager::signalDeleteLandmark, em.get(), refreshGroups);
+        connect(data.get(), &DataManager::signalDataNamesChanged, em.get(), refreshGroups);
+        connect(data.get(), &DataManager::signalAddImage, em.get(), &ElectromagneticNavigation::validateTargets);
+        connect(data.get(), &DataManager::signalDeleteImage, em.get(), &ElectromagneticNavigation::validateTargets);
+        connect(data.get(), &DataManager::signalUpdateViews, em.get(), &ElectromagneticNavigation::validateTargets);
+        refreshGroups();
+    }
+
+    // A separate actor: this feature never writes into an optical or robot tool.
+    vtkNew<vtkSphereSource> sphere;
+    sphere->SetRadius(2.0);
+    vtkNew<vtkPolyDataMapper> mapper;
+    mapper->SetInputConnection(sphere->GetOutputPort());
+    auto tip = vtkSmartPointer<vtkActor>::New();
+    tip->SetMapper(mapper);
+    tip->SetUseBounds(false);
+    tip->PickableOff();
+    connect(em.get(), &ElectromagneticNavigation::tipMoved, this,
+        [this, tip](double x, double y, double z, bool demo) {
+            auto* renderer = m_renderers[VIEW3D].GetPointer();
+            tip->SetPosition(x, y, z);
+            tip->GetProperty()->SetColor(demo ? 0.20 : 1.0, demo ? 0.8 : 0.64, demo ? 0.94 : 0.12);
+            if (!renderer->HasViewProp(tip)) renderer->AddActor(tip);
+            requestRender({VIEW3D});
+        });
+    connect(em.get(), &ElectromagneticNavigation::tipHidden, this, [this, tip] {
+        auto* renderer = m_renderers[VIEW3D].GetPointer();
+        if (!renderer->HasViewProp(tip)) return;
+        renderer->RemoveActor(tip);
+        requestRender({VIEW3D});
+    });
+}
 
 void OmniNav::onModuleSelectionChanged(const QString &moduleName)
 {

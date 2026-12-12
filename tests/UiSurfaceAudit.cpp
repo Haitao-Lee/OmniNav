@@ -762,14 +762,14 @@ bool verifyUiSurfaces(OmniNav& window, DataManager& data) {
     };
     BaseModule welcome;
     ElectromagneticNavigation electromagnetic;
-    if (!checkWelcome(welcome) || !checkWelcome(electromagnetic))
+    if (!checkWelcome(welcome))
         return fail("welcome", "information actions did not show their own content");
     const auto directory = qEnvironmentVariable("OMNINAV_UI_PREVIEW_DIR");
     if (!directory.isEmpty() && !QDir().mkpath(directory)) return fail("workspace", "cannot create preview directory");
     if (!pointerAndKeyboardCues() || !verifyViewerRailInput() || !verifyTableAppearance(directory) ||
         !inspect(window, "workspace") || !inspect(*data.getCentralwidget(), "data") ||
         !workspaceControls(window, directory) || !formControls<Ui::BaseModuleClass>("base", directory) ||
-        !formControls<Ui::ElectromagneticNavigationClass>("electromagnetic", directory) ||
+        !inspect(*electromagnetic.getCentralwidget(), "electromagnetic") ||
         !formControls<Ui::OpticalNavigationClass>("optical", directory) ||
         !formControls<Ui::PunctureRobotClass>("robot", directory)) return false;
 

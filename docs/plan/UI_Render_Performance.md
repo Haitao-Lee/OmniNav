@@ -9,7 +9,7 @@
 | [DataManager](../../SRC/Modules/DataManager/DataManager.cpp) and [Item](../../SRC/Item) | Import images and meshes, manage landmarks/tools/transforms, set window/level and opacity, and build threshold and paint overlays. `Image` owns the three reslice pipelines and the 3D volume. |
 | [OpticalNavigation](../../SRC/Modules/OpticalNavigation/OpticalNavigation.cpp) and [NDICombinedWorker](../../SRC/IO/NDICombinedWorker.cpp) | The worker polls the tracker; the UI thread receives the samples, updates tool matrices, and handles registration, calibration, and point sampling. |
 | [PunctureRobot](../../SRC/Modules/PunctureRobot/PunctureRobot.cpp) and [RobotWorker](../../SRC/Modules/PunctureRobot/RobotWorker.cpp) | The robot panel consumes tracking data and handles workflow state. The worker communicates with the UR arm and needle drive. The robot panel still runs some tracking-driven checks on the UI thread. |
-| [ElectromagneticNavigation](../../SRC/Modules/ElectromagneticNavigation/ElectromagneticNavigation.cpp) | Present as a module shell; its initialization does not implement an active tracking pipeline. |
+| [ElectromagneticNavigation](../../SRC/Modules/ElectromagneticNavigation/ElectromagneticNavigation.cpp) | Reuses the optical form and has an independent asynchronous tracker connection and offline demo. Optional registered tip updates only request the 3D view. |
 
 ## Findings
 
